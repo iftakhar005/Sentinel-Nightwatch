@@ -92,7 +92,7 @@ Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Action
 
 ## AI tools used
 
-- **Claude** for planning.
+
 - **Claude Code** for coding.
 - **Gemini** and **Groq** models at runtime, to compile the English rules.
 
