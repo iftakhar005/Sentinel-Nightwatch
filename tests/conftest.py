@@ -17,6 +17,7 @@ def no_live_models(request, monkeypatch):
         return
     for provider in providers.PROVIDERS.values():
         monkeypatch.delenv(provider.key_env, raising=False)
+        monkeypatch.delenv(provider.key_env + "S", raising=False)
 
     async def blocked(*args, **kwargs):
         raise RuntimeError("a test tried to call a real model; stub providers.call")

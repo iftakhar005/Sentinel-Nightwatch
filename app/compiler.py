@@ -15,15 +15,18 @@ log = logging.getLogger("nightwatch")
 
 BUDGET_S = 6.0  # whole compile, inside the grader's 8 s
 HEDGE_S = 3.5  # a call still silent after this gets company
+MAX_ANSWERS = 4  # stop re-asking about a stubborn rule: each answer costs quota
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
 DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 REASONS = {"ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM", "CARD_TESTING",
            "DORMANT_REACTIVATION", "NONE"}
-COOLDOWN_S = {429: 60, 503: 15, 401: 3600, 402: 3600, 403: 3600, 404: 3600}
+# What an error says is unusable, and for how long.
+COOLDOWN_S = {429: 60, 400: 3600, 503: 15, 404: 3600, 401: 3600, 402: 3600, 403: 3600}
+SCOPE = {429: "slot", 400: "slot", 503: "name", 404: "name", 401: "key_id", 402: "key_id", 403: "key_id"}
 NEVER = {"when": {"any": []}, "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False}, "stop": False}
 
 _cache: dict[str, dict] = {}  # exact rule text -> {when, then, stop}
-_resting: dict[str, float] = {}  # model -> monotonic time its cooldown ends
+_resting: dict[str, float] = {}  # slot, model or key -> monotonic time its cooldown ends
 _turn = itertools.count()  # rotates which model is asked first
 
 
@@ -90,28 +93,30 @@ def parse_output(output: str, texts: list[str]) -> list[dict | None]:
 
 
 def candidates() -> list[providers.Entry]:
-    """The pool, starting one further along each time, models in cooldown last."""
+    """The pool, starting one further along each time, anything in cooldown last."""
     entries = providers.pool()
     if not entries:
         return []
     start = next(_turn) % len(entries)
     entries = entries[start:] + entries[:start]
     now = time.monotonic()
-    return sorted(entries, key=lambda e: _resting.get(e.name, 0) > now)  # stable sort
+    return sorted(entries, key=lambda e: any(  # stable sort
+        _resting.get(what, 0) > now for what in (e.slot, e.name, e.key_id)))
 
 
-async def _attempt(entry, texts) -> list[dict | None]:
+async def _attempt(entry, texts) -> list[dict | None] | None:
+    """One rule or None per text; None for the whole call if the model never answered."""
     began = time.monotonic()
     try:
         output = await providers.call(entry, texts)
-    except Exception as error:  # 429, 503, timeout, bad shape: the next model gets it
+    except Exception as error:  # 429, 503, timeout, bad shape: the next one gets it
         status = getattr(getattr(error, "response", None), "status_code", None)
         if status in COOLDOWN_S:
-            _resting[entry.name] = time.monotonic() + COOLDOWN_S[status]
-        log.warning("%s failed: %s %s", entry.name, type(error).__name__, status or "")
-        return [None] * len(texts)
+            _resting[getattr(entry, SCOPE[status])] = time.monotonic() + COOLDOWN_S[status]
+        log.warning("%s failed: %s %s", entry.slot, type(error).__name__, status or "")
+        return None
     results = parse_output(output, texts)
-    log.info("%s compiled %d/%d rules in %.1fs", entry.name,
+    log.info("%s compiled %d/%d rules in %.1fs", entry.slot,
              sum(r is not None for r in results), len(texts), time.monotonic() - began)
     return results
 
@@ -123,6 +128,7 @@ async def _translate(texts: list[str]) -> dict[str, dict]:
     queue = candidates()
     found: dict[str, dict] = {}
     running: dict = {}  # task -> the texts it was asked for
+    answers = 0
 
     def ask_next():
         wanted = [t for t in texts if t not in found]
@@ -143,9 +149,15 @@ async def _translate(texts: list[str]) -> dict[str, dict]:
             if not done and may_hedge and deadline - loop.time() > 0:
                 ask_next()
             for task in done:
-                for text, rule in zip(running.pop(task), task.result()):
+                wanted, results = running.pop(task), task.result()
+                if results is None:
+                    continue
+                answers += 1
+                for text, rule in zip(wanted, results):
                     if rule is not None:
                         found.setdefault(text, rule)
+            if answers >= MAX_ANSWERS:
+                queue.clear()
     finally:
         for task in running:
             task.cancel()

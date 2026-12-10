@@ -11,6 +11,7 @@ from app.prompt import EXAMPLE_ANSWER, EXAMPLE_TEXTS
 from tests.helpers import post, run, start, transfer
 
 SIM, LOGINS = EXAMPLE_TEXTS
+REAL_CALL = providers.call  # taken before the fixtures block it
 RULESET = {"version": "v", "default": {"decision": "HOLD", "reason": "NONE"}, "rules": [
     {"id": "b", "priority": 2, "enabled": True, "text": LOGINS},
     {"id": "off", "priority": 1, "enabled": False, "text": "never sent"},
@@ -99,6 +100,62 @@ def test_failed_models_leave_the_pool(monkeypatch, tmp_path):
     verdicts.write_text('{"gemini:a": "fail", "gemini:b": "pass"}')
     monkeypatch.setattr(providers, "VERDICTS", verdicts)
     assert [e.model for e in providers.pool()] == ["b"]
+
+
+def test_keys_come_from_the_list_and_the_single_variable(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEYS", " k1, k2 ,,k1")
+    monkeypatch.setenv("GEMINI_API_KEY", "k3")
+    assert providers.keys("gemini") == ["k1", "k2", "k3"]
+    monkeypatch.delenv("GEMINI_API_KEY")
+    assert [(e.model, e.key) for e in providers.pool()] == [("a", 0), ("b", 0), ("a", 1), ("b", 1)]
+
+
+def test_each_entry_sends_its_own_key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEYS", "k1,k2")
+    monkeypatch.delenv("GEMINI_API_KEY")
+    sent = []
+
+    def reply(request):
+        sent.append(request.headers["authorization"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(providers.httpx, "AsyncClient",
+                        lambda **kw: client(transport=httpx.MockTransport(reply), **kw))
+    for entry in providers.pool():
+        asyncio.run(REAL_CALL(entry, ["x"]))
+    assert sent == ["Bearer k1", "Bearer k1", "Bearer k2", "Bearer k2"]
+
+
+@pytest.mark.parametrize("status,next_call_goes_to", [
+    (429, ("b", 0)),  # only that model on that key rests
+    (503, ("b", 0)),  # the model is busy on every key
+    (401, ("a", 1)),  # a bad key rests for every model
+])
+def test_an_error_rests_the_right_thing(monkeypatch, status, next_call_goes_to):
+    monkeypatch.setenv("GEMINI_API_KEYS", "k1,k2")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    compiler._resting.clear()
+    first = providers.Entry("gemini", "a", 0)
+    monkeypatch.setattr(compiler, "_turn", iter([0, 0]))
+
+    async def fail(entry, texts, timeout=6.0):
+        raise busy(status)
+
+    monkeypatch.setattr(providers, "call", fail)
+    asyncio.run(compiler._attempt(first, [LOGINS]))
+    order = [(e.model, e.key) for e in compiler.candidates()]
+    ready = {429: [("b", 0), ("a", 1), ("b", 1), ("a", 0)],
+             503: [("b", 0), ("b", 1), ("a", 0), ("a", 1)],
+             401: [("a", 1), ("b", 1), ("a", 0), ("b", 0)]}
+    assert order == ready[status] and order[0] == next_call_goes_to
+
+
+def test_more_keys_do_not_mean_more_answers_for_a_stubborn_rule(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEYS", "k1,k2,k3,k4,k5")
+    seen = stub(monkeypatch, lambda model, texts: answer(texts, only=[SIM]))
+    asyncio.run(compiler.compile_ruleset(BOTH))
+    assert len(seen) == compiler.MAX_ANSWERS
 
 
 @pytest.mark.parametrize("change", [

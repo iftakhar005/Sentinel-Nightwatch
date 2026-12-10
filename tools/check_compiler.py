@@ -57,7 +57,8 @@ async def main():
     arguments = sys.argv[1:]
     cases = CONFUSABLE + (MORE if "--more" in arguments else [])
     wanted = [a for a in arguments if not a.startswith("--")]
-    entries = [e for e in providers.pool(include_failed=True) if not wanted or any(w in e.name for w in wanted)]
+    entries = [e for e in providers.pool(include_failed=True)
+               if e.key == 0 and (not wanted or any(w in e.name for w in wanted))]  # a model once, not per key
     if not entries:
         sys.exit("no models: set a provider key in .env")
     verdicts = providers.verdicts()
@@ -76,8 +77,9 @@ async def main():
             verdicts[entry.name] = verdict
         print(f"{verdict:12} {entry.name}: {detail}", flush=True)
     providers.VERDICTS.write_text(json.dumps(verdicts, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print("\npool now:", ", ".join(e.name for e in providers.pool()))
-    untested = [e.name for e in providers.pool() if e.name not in verdicts]
+    models = [e.name for e in providers.pool() if e.key == 0]
+    print("\npool now:", ", ".join(models))
+    untested = [name for name in models if name not in verdicts]
     if untested:
         print("not yet tested:", ", ".join(untested))
 

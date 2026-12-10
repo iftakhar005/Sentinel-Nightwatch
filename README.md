@@ -37,10 +37,16 @@ CEREBRAS_API_KEY=...
 
 GitHub Models was retired on 2026-07-30 and is not supported.
 
+Each provider also accepts several keys, comma separated: `GEMINI_API_KEYS=k1,k2` (and `GROQ_API_KEYS`,
+`OPENROUTER_API_KEYS`, `CEREBRAS_API_KEYS`). Every model on every key is tracked as its own quota. Gemini counts
+quota per Google Cloud project, not per key, so two keys from one project add nothing. Check each provider's terms
+before using keys from more than one account.
+
 How a ruleset is compiled:
 
 - One call for the whole ruleset, within a 6 second budget. The model asked first rotates between calls.
-- A 429, 503 or error moves to the next model at once. A model that answered 429 rests for 60 seconds.
+- A 429, 503 or error moves to the next one at once. After a 429 that model rests on that key for 60 seconds;
+  a rejected key rests for an hour.
 - Each rule is checked against the schema and against the numbers and quoted words in its own text. Only the
   rules that fail are asked again, from the next model.
 - A rule nobody can compile never matches. The service answers 422 only when no rule at all could be compiled.

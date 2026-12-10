@@ -55,7 +55,7 @@ def test_each_pair_differs_on_the_same_night():
 
 @pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("RUN_LIVE"), reason="set RUN_LIVE=1 to spend real quota")
-@pytest.mark.parametrize("entry", providers.pool() or [None], ids=lambda e: e.name if e else "no-key")
+@pytest.mark.parametrize("entry", [e for e in providers.pool() if e.key == 0] or [None], ids=lambda e: e.name if e else "no-key")
 def test_live_model(entry):
     if entry is None:
         pytest.skip("no provider key in the environment")

@@ -19,6 +19,7 @@ from tests.mock_models import mock_call  # noqa: E402
 
 for provider in providers.PROVIDERS.values():
     os.environ.pop(provider.key_env, None)
+    os.environ.pop(provider.key_env + "S", None)
 os.environ["GEMINI_API_KEY"] = "offline"  # makes the pool non-empty; it is never sent anywhere
 providers.call = mock_call
 

@@ -36,10 +36,28 @@ VERDICTS = Path(__file__).with_name("model_verdicts.json")
 class Entry(NamedTuple):
     provider: str
     model: str
+    key: int = 0  # position in keys(provider); the key itself is never stored or logged
 
     @property
     def name(self) -> str:
+        """The model, whichever key is used. Verdicts are per model."""
         return f"{self.provider}:{self.model}"
+
+    @property
+    def key_id(self) -> str:
+        return f"{self.provider} key {self.key + 1}"
+
+    @property
+    def slot(self) -> str:
+        """One quota bucket: a model on a key."""
+        return f"{self.name} ({self.key_id})"
+
+
+def keys(name: str) -> list[str]:
+    """Keys from e.g. GEMINI_API_KEYS=k1,k2 and GEMINI_API_KEY, without repeats."""
+    variable = PROVIDERS[name].key_env
+    listed = f"{os.environ.get(variable + 'S', '')},{os.environ.get(variable, '')}"
+    return list(dict.fromkeys(k.strip() for k in listed.split(",") if k.strip()))
 
 
 def verdicts() -> dict:
@@ -50,15 +68,20 @@ def verdicts() -> dict:
 
 
 def pool(include_failed: bool = False) -> list[Entry]:
-    """Every usable model of every provider that has a key, providers taking turns."""
+    """Every usable (model, key) of every provider that has a key, providers taking turns.
+
+    Within a provider the models change fastest, so a busy model is not retried straight away on another key.
+    """
     failed = set() if include_failed else {n for n, v in verdicts().items() if v == "fail"}
     per_provider = []
     for name, provider in PROVIDERS.items():
-        if not os.environ.get(provider.key_env):
+        count = len(keys(name))
+        if not count:
             continue
         override = os.environ.get(f"{name.upper()}_MODELS")
         models = [m.strip() for m in override.split(",") if m.strip()] if override else provider.models
-        per_provider.append([e for e in (Entry(name, m) for m in models) if e.name not in failed])
+        entries = (Entry(name, m, k) for k in range(count) for m in models)
+        per_provider.append([e for e in entries if e.name not in failed])
     return [entry for group in zip_longest(*per_provider) for entry in group if entry]
 
 
@@ -83,7 +106,7 @@ async def call(entry: Entry, texts: list[str], timeout: float = 6.0) -> str:
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user_message(texts)}],
     }
     extra = _reasoning(entry)
-    headers = {"Authorization": f"Bearer {os.environ[provider.key_env]}"}
+    headers = {"Authorization": f"Bearer {keys(entry.provider)[entry.key]}"}
     url = provider.base_url + "/chat/completions"
     async with httpx.AsyncClient(timeout=timeout) as client:
         response = await client.post(url, json={**payload, **extra}, headers=headers)
