@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 
 import app.compiler as compiler
@@ -17,6 +18,8 @@ RULESET = {"version": "v", "default": {"decision": "HOLD", "reason": "NONE"}, "r
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     compiler._cache.clear()
+    compiler._resting.clear()
+    monkeypatch.setenv("GEMINI_MODEL", "model-a,model-b")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
@@ -24,7 +27,7 @@ def clean(monkeypatch):
 def answers(monkeypatch, *outputs):
     calls = []
 
-    async def fake(texts):
+    async def fake(model, texts):
         calls.append(texts)
         return outputs[min(len(calls), len(outputs)) - 1]
 
@@ -44,6 +47,13 @@ def test_retry_then_cache_and_disabled_rules_skipped(monkeypatch):
     assert len(calls) == 2
 
 
+def test_group_written_as_a_leaf_is_repaired():
+    slip = {"fact": "not", "value": {"fact": "event.amount", "op": "gt", "value": 1}}
+    rule = dict(EXAMPLE_ANSWER["rules"][1], n=0, when=slip)
+    assert compiler.parse_output(json.dumps({"rules": [rule]}), 1)[0]["when"] == {
+        "not": {"fact": "event.amount", "op": "gt", "value": 1}}
+
+
 @pytest.mark.parametrize("change", [
     {"then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": True}},
     {"then": {"decision": "BLOCK", "reason": "NONE"}},
@@ -56,7 +66,25 @@ def test_invalid_output_is_rejected(change):
         compiler.parse_output(json.dumps({"rules": [bad]}), 1)
 
 
+def test_busy_model_falls_through_and_then_waits_its_turn(monkeypatch):
+    seen = []
+
+    async def fake(model, texts):
+        seen.append(model)
+        if model == "model-a":
+            request = httpx.Request("POST", "https://example.test")
+            raise httpx.HTTPStatusError("busy", request=request, response=httpx.Response(503, request=request))
+        return GOOD
+
+    monkeypatch.setattr(compiler, "_gemini", fake)
+    asyncio.run(compiler.compile_ruleset(RULESET))
+    compiler._cache.clear()
+    asyncio.run(compiler.compile_ruleset(RULESET))
+    assert seen == ["model-a", "model-b", "model-b"]
+
+
 def test_failed_session_start_is_422_and_default_applies(monkeypatch):
+    monkeypatch.setattr(compiler, "BUDGET_S", 0.3)
     answers(monkeypatch, "nope")
 
     async def go(client):

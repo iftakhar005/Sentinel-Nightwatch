@@ -3,6 +3,8 @@ import asyncio
 import json
 import logging
 import os
+import time
+from functools import partial
 
 import httpx
 
@@ -11,13 +13,17 @@ from .prompt import SYSTEM, user_message
 log = logging.getLogger("nightwatch")
 
 BUDGET_S = 6.0  # whole compile, inside the grader's 8 s
-HEDGE_S = 3.0  # start the second attempt if the first is still silent
+HEDGE_S = 3.0  # start the next attempt if the running one is still silent
+# Tried in order; a busy or out-of-quota model is skipped for a while.
+GEMINI_MODELS = "gemini-3.6-flash,gemini-3.5-flash,gemini-3.8-flash,gemini-flash-lite-latest"
+COOLDOWN_S = {429: 60, 404: 3600, 503: 15}
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
 DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 REASONS = {"ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM", "CARD_TESTING",
            "DORMANT_REACTIVATION", "NONE"}
 
 _cache: dict[str, dict] = {}  # exact rule text -> {when, then, stop}
+_resting: dict[str, float] = {}  # model -> monotonic time until which it goes to the back of the queue
 
 
 class CompileError(Exception):
@@ -28,24 +34,25 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=BUDGET_S)
 
 
-async def _gemini(texts: list[str]) -> str:
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+async def _gemini(model: str, texts: list[str]) -> str:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     config = {"temperature": 0, "responseMimeType": "application/json"}
-    level = os.environ.get("GEMINI_THINKING", "low")
-    if level:
-        config["thinkingConfig"] = {"thinkingLevel": level}
     payload = {
         "systemInstruction": {"parts": [{"text": SYSTEM}]},
         "contents": [{"role": "user", "parts": [{"text": user_message(texts)}]}],
         "generationConfig": config,
     }
+    headers = {"x-goog-api-key": os.environ["GEMINI_API_KEY"]}
+    level = os.environ.get("GEMINI_THINKING", "minimal")
     async with _client() as client:
-        response = await client.post(url, json=payload, headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
-        if response.status_code == 400 and "thinkingConfig" in config:  # model without thinking levels
-            del config["thinkingConfig"]
-            response = await client.post(url, json=payload,
-                                         headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+        # Not every model accepts every level: step up, then leave it out.
+        for choice in dict.fromkeys((level, "low", "") if level else ("",)):
+            config.pop("thinkingConfig", None)
+            if choice:
+                config["thinkingConfig"] = {"thinkingLevel": choice}
+            response = await client.post(url, json=payload, headers=headers)
+            if response.status_code != 400:
+                break
     response.raise_for_status()
     parts = response.json()["candidates"][0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts if not p.get("thought"))
@@ -68,6 +75,8 @@ async def _openai(texts: list[str]) -> str:
 def _condition(node, depth=0) -> dict:
     if not isinstance(node, dict) or depth > 8:
         raise ValueError("bad condition")
+    if node.get("fact") in ("all", "any", "not"):  # a common model slip: the group written as a leaf
+        node = {node["fact"]: node.get("value")}
     for key in ("all", "any"):
         if key in node:
             if not isinstance(node[key], list):
@@ -103,34 +112,58 @@ def parse_output(output: str, count: int) -> list[dict]:
     return [by_n[n] for n in range(count)]
 
 
-async def _attempt(provider, texts):
-    return parse_output(await provider(texts), len(texts))
+def _providers() -> list[tuple[str, object]]:
+    """(name, call) pairs in the order to try them."""
+    providers = []
+    if os.environ.get("GEMINI_API_KEY"):
+        models = [m.strip() for m in os.environ.get("GEMINI_MODEL", GEMINI_MODELS).split(",") if m.strip()]
+        providers = [(model, partial(_gemini, model)) for model in models]
+    now = time.monotonic()
+    providers.sort(key=lambda p: _resting.get(p[0], 0) > now)  # stable: rested models first
+    if os.environ.get("OPENAI_API_KEY"):
+        providers.insert(1, ("openai", _openai))
+    return providers
+
+
+async def _attempt(name, call, texts):
+    try:
+        result = parse_output(await call(texts), len(texts))
+        log.info("compiled %d rules with %s", len(texts), name)
+        return result
+    except Exception as error:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        if status in COOLDOWN_S:
+            _resting[name] = time.monotonic() + COOLDOWN_S[status]
+        log.warning("compile attempt on %s failed: %s %s", name, type(error).__name__, status or error)
+        raise
 
 
 async def _translate(texts: list[str]) -> list[dict]:
-    providers = []
-    if os.environ.get("GEMINI_API_KEY"):
-        providers.append(_gemini)
-    if os.environ.get("OPENAI_API_KEY"):
-        providers.append(_openai)
+    """First valid answer wins. Failures move to the next model until the caller's budget runs out."""
+    providers = _providers()
     if not providers:
         raise CompileError("no GEMINI_API_KEY or OPENAI_API_KEY set")
-    queue = [providers[0], providers[-1]]  # one retry: the fallback provider if there is one
+    tasks: set = set()
+    started = 0
 
-    tasks = {asyncio.create_task(_attempt(queue.pop(0), texts))}
+    def start_next():
+        nonlocal started
+        tasks.add(asyncio.create_task(_attempt(*providers[started % len(providers)], texts)))
+        started += 1
+
     try:
-        while tasks:
-            done, tasks = await asyncio.wait(tasks, timeout=HEDGE_S if queue else None,
-                                             return_when=asyncio.FIRST_COMPLETED)
+        start_next()
+        while True:
+            done, tasks = await asyncio.wait(tasks, timeout=HEDGE_S, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 if task.exception() is None:
                     return task.result()
-                error = task.exception()
-                status = getattr(getattr(error, "response", None), "status_code", "")
-                log.warning("compile attempt failed: %s %s", type(error).__name__, status)
-            if queue:
-                tasks.add(asyncio.create_task(_attempt(queue.pop(0), texts)))
-        raise CompileError("both attempts failed")
+            if not done and len(tasks) < 2:
+                start_next()  # hedge a slow call
+            elif done:
+                if started % len(providers) == 0:
+                    await asyncio.sleep(0.5)  # every model has had a turn: breathe before going round again
+                start_next()
     finally:
         for task in tasks:
             task.cancel()

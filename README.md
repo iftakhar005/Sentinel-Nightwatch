@@ -28,10 +28,16 @@ GEMINI_API_KEY=your-key
 | Variable          | Needed | Default            | Meaning                               |
 |-------------------|--------|--------------------|---------------------------------------|
 | `GEMINI_API_KEY`  | yes    |                    | Compiles the English rules            |
-| `GEMINI_MODEL`    | no     | `gemini-3.8-flash` | Model used by the compiler            |
-| `GEMINI_THINKING` | no     | `low`              | Thinking level; empty to omit         |
-| `OPENAI_API_KEY`  | no     |                    | Fallback for the second attempt       |
+| `GEMINI_MODEL`    | no     | see below          | Comma-separated models, tried in order |
+| `GEMINI_THINKING` | no     | `minimal`          | Thinking level; empty to omit         |
+| `OPENAI_API_KEY`  | no     |                    | Tried second, after the first model   |
 | `OPENAI_MODEL`    | no     | `gpt-4.1-mini`     | Fallback model                        |
+
+Default model order: `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-flash-lite-latest`.
+A model that is busy or out of quota is skipped for a while, all inside one 6 second budget.
+
+**Use a key with billing enabled.** A free-tier Gemini key runs out of quota within minutes of testing, and a
+ruleset that cannot be compiled is answered with 422.
 
 ## Run
 
@@ -53,6 +59,7 @@ All state is in memory, so run **exactly one process and one instance**.
 ```bash
 python -m pytest -q                                  # no API key needed
 python tools/replay_night0.py                        # live replay against localhost:8000
+python tools/check_compiler.py                       # unseen rules against the real model
 BASE_URL=https://your-app.onrender.com python tools/replay_night0.py
 ```
 

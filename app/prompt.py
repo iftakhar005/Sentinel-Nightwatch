@@ -10,6 +10,10 @@ Return only JSON: {"rules":[{"n":<the input n>,"when":CONDITION,"then":{"decisio
 CONDITION is one of
   {"fact":KEYWORD,"op":OP,"value":V}  |  {"all":[CONDITION,...]}  |  {"any":[CONDITION,...]}  |  {"not":CONDITION}
 Return one entry for every input rule.
+A group is an object whose ONLY key is "all", "any" or "not". "not", "all" and "any" are never fact names.
+Shape of a "not" nested inside "all":
+{"all":[{"fact":"txn.hour","op":"lt","value":5},{"not":{"any":[{"fact":"event.geo","op":"eq","value":"X"},
+{"fact":"event.amount","op":"lt","value":10}]}}]}
 
 # Operators
 eq, neq: V has the JSON type that was said. gt, gte, lt, lte: V is a number (a string only if the text says
