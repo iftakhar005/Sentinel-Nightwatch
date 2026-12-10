@@ -74,12 +74,13 @@ def combine(matched: list, default: dict) -> tuple[str, list, bool]:
     """How several matched rules become one (decision, reason_codes, freeze).
 
     The documents do not state this; the choice lives here so it is easy to change:
-    most severe decision wins, reasons are listed in evaluation order.
+    most severe decision wins. Reasons are listed in evaluation order without repeats,
+    and NONE is dropped when any other reason is present.
     """
     if not matched:
         return default["decision"], [default["reason"]], False
     decision = max((r["then"]["decision"] for r in matched), key=SEVERITY.__getitem__)
-    reasons = [r["then"]["reason"] for r in matched]
+    reasons = [c for c in dict.fromkeys(r["then"]["reason"] for r in matched) if c != "NONE"] or ["NONE"]
     freeze = any(r["then"]["decision"] == "DECLINE" and r["then"].get("freeze") for r in matched)
     return decision, reasons, freeze
 

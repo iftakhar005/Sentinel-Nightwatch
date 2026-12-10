@@ -79,5 +79,9 @@ def test_every_table_feature_is_defined():
 def test_combine():
     rule = lambda decision, reason, freeze=False: {"then": {"decision": decision, "reason": reason, "freeze": freeze}}
     matched = [rule("HOLD", "MULE_ACTIVITY"), rule("DECLINE", "CARD_TESTING", True), rule("APPROVE", "NONE")]
-    assert combine(matched, DEFAULT) == ("DECLINE", ["MULE_ACTIVITY", "CARD_TESTING", "NONE"], True)
+    assert combine(matched, DEFAULT) == ("DECLINE", ["MULE_ACTIVITY", "CARD_TESTING"], True)
+    matched = [rule("HOLD", "NONE"), rule("HOLD", "CARD_TESTING"), rule("HOLD", "MULE_ACTIVITY"),
+               rule("HOLD", "CARD_TESTING")]
+    assert combine(matched, DEFAULT) == ("HOLD", ["CARD_TESTING", "MULE_ACTIVITY"], False)
+    assert combine([rule("APPROVE", "NONE"), rule("HOLD", "NONE")], DEFAULT) == ("HOLD", ["NONE"], False)
     assert combine([], DEFAULT) == ("APPROVE", ["NONE"], False)
