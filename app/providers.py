@@ -24,8 +24,6 @@ PROVIDERS = {
         "gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-lite-latest", "gemini-3.5-flash-lite")),
     "groq": Provider("https://api.groq.com/openai/v1", "GROQ_API_KEY",
                      ("qwen/qwen3.8-27b", "openai/gpt-oss-120b")),
-    "openrouter": Provider("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
-                           ("google/gemma-4-31b-it:free", "meta/muse-ember-1.1:free")),
     "cerebras": Provider("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", ("gpt-oss-120b", "qwen-3.8-27b")),
 }
 

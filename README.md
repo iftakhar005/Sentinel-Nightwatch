@@ -24,7 +24,6 @@ Create `.env` (it is gitignored) with at least one provider key. More providers 
 ```
 GEMINI_API_KEY=...
 GROQ_API_KEY=...
-OPENROUTER_API_KEY=...
 CEREBRAS_API_KEY=...
 ```
 
@@ -32,19 +31,18 @@ CEREBRAS_API_KEY=...
 |------------|----------------------|---------------------------------------------|---------------------|
 | Gemini     | `GEMINI_API_KEY`     | yes, small per-model quotas                 | `GEMINI_MODELS`     |
 | Groq       | `GROQ_API_KEY`       | yes                                         | `GROQ_MODELS`       |
-| OpenRouter | `OPENROUTER_API_KEY` | yes, `:free` models, small daily cap        | `OPENROUTER_MODELS` |
 | Cerebras   | `CEREBRAS_API_KEY`   | trial only                                  | `CEREBRAS_MODELS`   |
 
 GitHub Models was retired on 2026-07-30 and is not supported.
 
 Each provider also accepts several keys, comma separated: `GEMINI_API_KEYS=k1,k2` (and `GROQ_API_KEYS`,
-`OPENROUTER_API_KEYS`, `CEREBRAS_API_KEYS`). Every model on every key is tracked as its own quota. Gemini counts
+`CEREBRAS_API_KEYS`). Every model on every key is tracked as its own quota. Gemini counts
 quota per Google Cloud project, not per key, so two keys from one project add nothing. Check each provider's terms
 before using keys from more than one account.
 
 How a ruleset is compiled:
 
-- One call per ruleset of up to 4 rules, split into parallel calls above that, within a 6 second budget. The model asked first rotates between calls. Models too slow or not yet tested (`backup`) are asked only after the others.
+- One call per ruleset of up to 6 rules, split into parallel calls above that, within a 6 second budget. The model asked first rotates between calls. Models too slow or not yet tested (`backup`) are asked only after the others.
 - A 429, 503 or error moves to the next one at once. After a 429 that model rests on that key for 60 seconds;
   a rejected key rests for an hour.
 - Each rule is checked against the schema and against the numbers and quoted words in its own text. Only the
@@ -114,12 +112,12 @@ in order, without repeats, dropping `NONE` when any other reason is present. See
 
 ## Tech stack
 
-Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Actions, Render, Gemini / Groq / OpenRouter / Cerebras APIs.
+Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Actions, Render, Gemini / Groq / Cerebras APIs.
 
 ## AI tools used
 
 - **Claude** and **Claude Code** (Anthropic) for design, implementation and tests.
-- **Free-tier LLM APIs** at runtime (Gemini, and Groq, OpenRouter or Cerebras when keys are set), to compile
+- **Free-tier LLM APIs** at runtime (Gemini, and Groq or Cerebras when keys are set), to compile
   English rules.
 
 ## Credits

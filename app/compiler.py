@@ -1,6 +1,6 @@
 """English ruleset -> compiled rules.
 
-One call compiles up to 4 rules; a longer ruleset is split into calls made side by side, because one call for
+One call compiles up to 6 rules; a longer ruleset is split into calls made side by side, because one call for
 15 rules does not finish in time. Rules that come back wrong are asked again, alone, from the next model.
 A rule nobody could compile never matches; 422 happens only when not a single rule could be compiled.
 """
@@ -15,7 +15,7 @@ from . import providers, sanity
 log = logging.getLogger("nightwatch")
 
 BUDGET_S = 6.0  # whole compile, inside the grader's 8 s
-CHUNK = 4  # most rules per call: 15 in one call took 6-8 s, 1 rule about 2 s
+CHUNK = 6  # most rules per call: 15 in one call took 6-8 s, 1 rule about 2 s
 HEDGE_S = 3.5  # a call still silent after this gets company
 MAX_ANSWERS = 4  # stop re-asking about a stubborn rule: each answer costs quota
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
@@ -94,6 +94,11 @@ def parse_output(output: str, texts: list[str]) -> list[dict | None]:
     return results
 
 
+def resting(entry: providers.Entry) -> bool:
+    now = time.monotonic()
+    return any(_resting.get(what, 0) > now for what in (entry.slot, entry.name, entry.key_id))
+
+
 def candidates() -> list[providers.Entry]:
     """The pool, starting one further along each time; backups after it; anything in cooldown last.
 
@@ -107,9 +112,7 @@ def candidates() -> list[providers.Entry]:
     entries = [e for e in entries if e not in backups]
     start = next(_turn) % max(len(entries), 1)
     entries = entries[start:] + entries[:start] + backups
-    now = time.monotonic()
-    return sorted(entries, key=lambda e: any(  # stable sort
-        _resting.get(what, 0) > now for what in (e.slot, e.name, e.key_id)))
+    return sorted(entries, key=resting)  # stable sort
 
 
 async def _attempt(entry, texts) -> list[dict | None] | None:
@@ -140,7 +143,9 @@ async def _translate(texts: list[str]) -> dict[str, dict]:
 
     def ask_next():
         wanted = [t for t in texts if t not in found]
-        running[asyncio.create_task(_attempt(queue.pop(0), wanted))] = wanted
+        # Skip what started resting since the queue was made (another batch may have been told 429).
+        entry = queue.pop(next((i for i, e in enumerate(queue) if not resting(e)), 0))
+        running[asyncio.create_task(_attempt(entry, wanted))] = wanted
 
     try:
         while len(found) < len(texts):

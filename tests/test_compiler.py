@@ -159,7 +159,7 @@ def test_more_keys_do_not_mean_more_answers_for_a_stubborn_rule(monkeypatch):
     assert len(seen) == compiler.MAX_ANSWERS
 
 
-@pytest.mark.parametrize("count,sizes", [(4, [4]), (5, [2, 3]), (15, [3, 4, 4, 4]), (17, [3, 3, 3, 4, 4])])
+@pytest.mark.parametrize("count,sizes", [(6, [6]), (7, [3, 4]), (15, [5, 5, 5]), (17, [5, 6, 6])])
 def test_a_long_ruleset_is_split_into_calls_made_side_by_side(monkeypatch, count, sizes):
     texts = [f"If the amount is at least {100 + i} Taka, hold it as mule activity and keep checking the rest."
              for i in range(count)]
@@ -198,6 +198,30 @@ def test_a_backup_model_is_never_asked_first(monkeypatch, tmp_path):
     assert [[e.model for e in compiler.candidates()] for _ in range(3)] == [["b", "a"]] * 3
     verdicts.write_text('{"gemini:a": "backup", "gemini:b": "backup"}')
     assert sorted(e.model for e in compiler.candidates()) == ["a", "b"]  # still used if there is nothing else
+
+
+def test_a_429_moves_on_at_once_and_other_batches_skip_that_slot_for_a_minute(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEYS", "k1,k2")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    compiler._resting.clear()
+    a1, b1, a2 = providers.Entry("gemini", "a", 0), providers.Entry("gemini", "b", 0), providers.Entry("gemini", "a", 1)
+    monkeypatch.setattr(compiler, "candidates", lambda: [a1, b1, a2])
+    asked = []
+
+    async def fake(entry, wanted, timeout=6.0):
+        asked.append(entry)
+        if entry == a1:
+            compiler._resting[b1.slot] = compiler.time.monotonic() + 60  # another batch got a 429 on b1
+            raise busy(429)
+        return answer(wanted)
+
+    monkeypatch.setattr(providers, "call", fake)
+    began = compiler.time.monotonic()
+    asyncio.run(compiler.compile_ruleset(RULESET))
+    assert asked == [a1, a2]  # not a1 again, not the resting b1, and no waiting
+    assert compiler.time.monotonic() - began < 1
+    assert 55 < compiler._resting[a1.slot] - compiler.time.monotonic() <= 60
+    assert not compiler.resting(a2)  # the same model on the other key stays usable
 
 
 @pytest.mark.parametrize("change", [
