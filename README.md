@@ -30,6 +30,7 @@ CEREBRAS_API_KEY=...
 
 | Provider   | Key variable         | Free tier                                   | Models override     |
 |------------|----------------------|---------------------------------------------|---------------------|
+| puq.ai     | `PUQ_API_KEY`        | credit based                                | `PUQ_MODELS`        |
 | Gemini     | `GEMINI_API_KEY`     | yes, small per-model quotas                 | `GEMINI_MODELS`     |
 | Groq       | `GROQ_API_KEY`       | yes                                         | `GROQ_MODELS`       |
 | OpenRouter | `OPENROUTER_API_KEY` | yes, `:free` models, small daily cap        | `OPENROUTER_MODELS` |
@@ -51,6 +52,9 @@ How a ruleset is compiled:
   rules that fail are asked again, from the next model.
 - A rule nobody can compile never matches. The service answers 422 only when no rule at all could be compiled.
 - Results are cached by exact rule text.
+
+puq.ai has no default models: put their ids in `PUQ_MODELS`. A puq.ai model that passes the tests quickly is
+marked `first` and asked before the free tiers. A 402 (no credits) is skipped like a 429.
 
 After adding a key, test its models and drop the ones that get a keyword wrong:
 

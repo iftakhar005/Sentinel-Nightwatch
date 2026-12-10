@@ -158,6 +158,45 @@ def test_more_keys_do_not_mean_more_answers_for_a_stubborn_rule(monkeypatch):
     assert len(seen) == compiler.MAX_ANSWERS
 
 
+def use_puq(monkeypatch, handler):
+    """Real providers.call against a fake puq.ai."""
+    monkeypatch.setenv("PUQ_API_KEY", "pk")
+    monkeypatch.setenv("PUQ_MODELS", "gemini-x")
+    client = httpx.AsyncClient
+    monkeypatch.setattr(providers.httpx, "AsyncClient",
+                        lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
+    return providers.Entry("puq", "gemini-x")
+
+
+def test_puq_falls_back_to_token_auth_and_sets_max_tokens(monkeypatch):
+    sent = []
+
+    def handler(request):
+        sent.append((request.headers["authorization"], json.loads(request.content)["max_tokens"]))
+        if request.headers["authorization"].startswith("Bearer"):
+            return httpx.Response(401)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    entry = use_puq(monkeypatch, handler)
+    assert asyncio.run(REAL_CALL(entry, ["x"])) == "{}"
+    assert sent == [("Bearer pk", 4096), ("Token pk", 4096)]
+
+
+def test_a_first_model_leads_every_call_and_402_skips_it_for_a_minute(monkeypatch, tmp_path):
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text('{"puq:gemini-x": "first"}')
+    monkeypatch.setattr(providers, "VERDICTS", verdicts)
+    monkeypatch.setattr(compiler, "_turn", iter(range(10)))
+    monkeypatch.setenv("PUQ_API_KEY", "pk")
+    monkeypatch.setenv("PUQ_MODELS", "gemini-x")
+    assert [compiler.candidates()[0].name for _ in range(3)] == ["puq:gemini-x"] * 3
+    seen = stub(monkeypatch, lambda model, texts: busy(402) if model == "gemini-x" else answer(texts))
+    asyncio.run(compiler.compile_ruleset(RULESET))
+    assert [model for model, _ in seen][0] == "gemini-x" and len(seen) == 2
+    assert compiler.candidates()[-1].name == "puq:gemini-x"
+    assert 0 < compiler._resting["puq key 1"] - compiler.time.monotonic() <= 60
+
+
 @pytest.mark.parametrize("change", [
     {"then": {"decision": "BLOCK", "reason": "NONE"}},
     {"when": {"fact": "event.amount", "op": "over", "value": 1}},

@@ -10,7 +10,8 @@ This spends free-tier quota, so nothing is sent without --live.
     python tools/check_compiler.py --more --live     # include the extra rules
 
 Reads keys from .env. Results are saved to app/model_verdicts.json; commit that file.
-A model is "fail" if it gets any rule wrong. Time is reported only: a slow call is hedged by the next model.
+A model is "fail" if it gets any rule wrong. A preferred provider's model that gets all of them right within
+4 seconds is "first": it is asked before the free tiers. Otherwise time is only reported.
 A model that cannot be reached (quota, outage) keeps its earlier verdict.
 """
 import asyncio
@@ -29,6 +30,7 @@ from app import compiler, providers  # noqa: E402
 from tests.rule_cases import CONFUSABLE, MORE, same  # noqa: E402
 
 load_dotenv(ROOT / ".env")
+FAST_S = 4.0
 
 
 async def check(entry, cases) -> tuple[str, str]:
@@ -49,7 +51,11 @@ async def check(entry, cases) -> tuple[str, str]:
                   f"{json.dumps(expected['when'], ensure_ascii=False)}"
                   + ("" if got is None else f"\n      got {json.dumps(got, ensure_ascii=False)}"))
     slow = " (over the 6s budget)" if took > compiler.BUDGET_S else ""
-    return ("fail" if wrong else "pass"), f"{len(cases) - len(wrong)}/{len(cases)} right in {took:.1f}s{slow}"
+    if wrong:
+        verdict = "fail"
+    else:
+        verdict = "first" if providers.PROVIDERS[entry.provider].preferred and took <= FAST_S else "pass"
+    return verdict, f"{len(cases) - len(wrong)}/{len(cases)} right in {took:.1f}s{slow}"
 
 
 async def main():
