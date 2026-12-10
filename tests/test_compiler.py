@@ -189,6 +189,17 @@ def test_elderly_must_be_the_segment_not_the_age_band():
     assert sanity.problem(text, age) is not None
 
 
+def test_a_backup_model_is_never_asked_first(monkeypatch, tmp_path):
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text('{"gemini:a": "backup"}')
+    monkeypatch.setattr(providers, "VERDICTS", verdicts)
+    monkeypatch.setattr(compiler, "_turn", iter(range(10)))
+    compiler._resting.clear()
+    assert [[e.model for e in compiler.candidates()] for _ in range(3)] == [["b", "a"]] * 3
+    verdicts.write_text('{"gemini:a": "backup", "gemini:b": "backup"}')
+    assert sorted(e.model for e in compiler.candidates()) == ["a", "b"]  # still used if there is nothing else
+
+
 @pytest.mark.parametrize("change", [
     {"then": {"decision": "BLOCK", "reason": "NONE"}},
     {"when": {"fact": "event.amount", "op": "over", "value": 1}},

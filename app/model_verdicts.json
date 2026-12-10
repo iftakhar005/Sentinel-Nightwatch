@@ -4,5 +4,7 @@
  "gemini:gemini-3.6-flash": "pass",
  "gemini:gemini-flash-lite-latest": "pass",
  "groq:openai/gpt-oss-120b": "fail",
- "groq:qwen/qwen3.8-27b": "pass"
+ "groq:qwen/qwen3.8-27b": "pass",
+ "openrouter:google/gemma-4-31b-it:free": "backup",
+ "openrouter:meta/muse-ember-1.1:free": "backup"
 }

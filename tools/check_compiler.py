@@ -10,7 +10,7 @@ This spends free-tier quota, so nothing is sent without --live.
     python tools/check_compiler.py --more --live     # include the extra rules
 
 Reads keys from .env. Results are saved to app/model_verdicts.json; commit that file.
-A model is "fail" if it gets any rule wrong. Time is reported only: a slow call is hedged by the next model.
+A model is "fail" if it gets any rule wrong, and "backup" (asked after the others) if it is right but over 6 s. Time is reported only: a slow call is hedged by the next model.
 A model that cannot be reached (quota, outage) keeps its earlier verdict.
 """
 import asyncio
@@ -49,7 +49,8 @@ async def check(entry, cases) -> tuple[str, str]:
                   f"{json.dumps(expected['when'], ensure_ascii=False)}"
                   + ("" if got is None else f"\n      got {json.dumps(got, ensure_ascii=False)}"))
     slow = " (over the 6s budget)" if took > compiler.BUDGET_S else ""
-    return ("fail" if wrong else "pass"), f"{len(cases) - len(wrong)}/{len(cases)} right in {took:.1f}s{slow}"
+    verdict = "fail" if wrong else "backup" if took > compiler.BUDGET_S else "pass"
+    return verdict, f"{len(cases) - len(wrong)}/{len(cases)} right in {took:.1f}s{slow}"
 
 
 async def main():

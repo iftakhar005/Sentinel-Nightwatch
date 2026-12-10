@@ -95,12 +95,18 @@ def parse_output(output: str, texts: list[str]) -> list[dict | None]:
 
 
 def candidates() -> list[providers.Entry]:
-    """The pool, starting one further along each time, anything in cooldown last."""
+    """The pool, starting one further along each time; backups after it; anything in cooldown last.
+
+    A "backup" verdict marks a model that is too slow, or not yet tested, to be asked first.
+    """
     entries = providers.pool()
     if not entries:
         return []
-    start = next(_turn) % len(entries)
-    entries = entries[start:] + entries[:start]
+    verdicts = providers.verdicts()
+    backups = [e for e in entries if verdicts.get(e.name) == "backup"]
+    entries = [e for e in entries if e not in backups]
+    start = next(_turn) % max(len(entries), 1)
+    entries = entries[start:] + entries[:start] + backups
     now = time.monotonic()
     return sorted(entries, key=lambda e: any(  # stable sort
         _resting.get(what, 0) > now for what in (e.slot, e.name, e.key_id)))
