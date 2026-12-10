@@ -1,6 +1,6 @@
 """English ruleset -> compiled rules.
 
-One call compiles up to 6 rules; a longer ruleset is split into calls made side by side, because one call for
+One call compiles up to 4 rules; a longer ruleset is split into calls made side by side, because one call for
 15 rules does not finish in time. Rules that come back wrong are asked again, alone, from the next model.
 A rule nobody could compile never matches; 422 happens only when not a single rule could be compiled.
 """
@@ -15,7 +15,7 @@ from . import providers, sanity
 log = logging.getLogger("nightwatch")
 
 BUDGET_S = 6.0  # whole compile, inside the grader's 8 s
-CHUNK = 6  # most rules per call: 15 in one call took 6-8 s, 1 rule about 2 s
+CHUNK = 4  # most rules per call: 15 in one call took 6-8 s, 1 rule about 2 s
 HEDGE_S = 3.5  # a call still silent after this gets company
 MAX_ANSWERS = 4  # stop re-asking about a stubborn rule: each answer costs quota
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}

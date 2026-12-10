@@ -44,7 +44,7 @@ before using keys from more than one account.
 
 How a ruleset is compiled:
 
-- One call per ruleset of up to 6 rules, split into parallel calls above that, within a 6 second budget. The model asked first rotates between calls.
+- One call per ruleset of up to 4 rules, split into parallel calls above that, within a 6 second budget. The model asked first rotates between calls.
 - A 429, 503 or error moves to the next one at once. After a 429 that model rests on that key for 60 seconds;
   a rejected key rests for an hour.
 - Each rule is checked against the schema and against the numbers and quoted words in its own text. Only the

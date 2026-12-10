@@ -159,7 +159,7 @@ def test_more_keys_do_not_mean_more_answers_for_a_stubborn_rule(monkeypatch):
     assert len(seen) == compiler.MAX_ANSWERS
 
 
-@pytest.mark.parametrize("count,sizes", [(6, [6]), (7, [3, 4]), (15, [5, 5, 5]), (17, [5, 6, 6])])
+@pytest.mark.parametrize("count,sizes", [(4, [4]), (5, [2, 3]), (15, [3, 4, 4, 4]), (17, [3, 3, 3, 4, 4])])
 def test_a_long_ruleset_is_split_into_calls_made_side_by_side(monkeypatch, count, sizes):
     texts = [f"If the amount is at least {100 + i} Taka, hold it as mule activity and keep checking the rest."
              for i in range(count)]
