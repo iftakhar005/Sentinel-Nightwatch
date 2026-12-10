@@ -1,6 +1,7 @@
 """English ruleset -> compiled rules.
 
-One call compiles the whole ruleset. Rules that come back wrong are asked again, alone, from the next model.
+One call compiles up to 6 rules; a longer ruleset is split into calls made side by side, because one call for
+15 rules does not finish in time. Rules that come back wrong are asked again, alone, from the next model.
 A rule nobody could compile never matches; 422 happens only when not a single rule could be compiled.
 """
 import asyncio
@@ -14,6 +15,7 @@ from . import providers, sanity
 log = logging.getLogger("nightwatch")
 
 BUDGET_S = 6.0  # whole compile, inside the grader's 8 s
+CHUNK = 6  # most rules per call: 15 in one call took 6-8 s, 1 rule about 2 s
 HEDGE_S = 3.5  # a call still silent after this gets company
 MAX_ANSWERS = 4  # stop re-asking about a stubborn rule: each answer costs quota
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
@@ -168,7 +170,10 @@ async def compile_ruleset(ruleset: dict) -> dict:
     enabled = [r for r in ruleset["rules"] if r["enabled"]]  # disabled rules are never compiled
     missing = list(dict.fromkeys(r["text"] for r in enabled if r["text"] not in _cache))
     if missing:
-        found = await _translate(missing)
+        calls = -(-len(missing) // CHUNK)
+        found = {}
+        for part in await asyncio.gather(*(_translate(missing[i::calls]) for i in range(calls))):
+            found.update(part)
         _cache.update(found)
         if found:
             log.info("compiled ruleset %s: %s", ruleset.get("version"), json.dumps(found, ensure_ascii=False))

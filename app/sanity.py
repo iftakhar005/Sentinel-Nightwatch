@@ -13,6 +13,8 @@ ENUMS = frozenset("""
     ONLINE POS FRAUD LEGIT LOGIN DEVICE_CHANGE SIM_SWAP PASSWORD_RESET BENEFICIARY_ADD TRANSFER MFS_CASHOUT
     CARD_TXN BILL_PAY SALARY_CREDIT REMITTANCE_IN ANALYST_VERDICT
 """.split())
+# A kind of customer said in words must come out as that segment, not as something like it.
+SEGMENT_WORDS = {"elderly": "ELDERLY", "student": "STUDENT", "salaried": "SALARIED"}
 
 
 def says_freeze(text: str) -> bool:
@@ -59,7 +61,14 @@ def problem(text: str, when: dict) -> str | None:
                 if item not in quoted and item not in ENUMS:
                     return f"string {item!r} is not quoted in the text"
                 strings.add(item)
-                used |= set(DIGITS.findall(item))
+                digits = set(DIGITS.findall(item))
+                if item not in quoted and digits - said:  # e.g. age band 60+ for a rule that never says 60
+                    return f"{item!r} has a number the text does not say"
+                used |= digits
+    words = QUOTED.sub(" ", text).lower()
+    for word, segment in SEGMENT_WORDS.items():
+        if re.search(rf"\b{word}\b", words) and segment not in strings:
+            return f"the text says {word} but the condition has no {segment}"
     if quoted - strings:
         return f"quoted {sorted(quoted - strings)} missing from the condition"
     if said - used and not unknown:

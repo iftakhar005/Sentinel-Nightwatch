@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 import app.compiler as compiler
+from app import sanity
 from app import providers
 from app.prompt import EXAMPLE_ANSWER, EXAMPLE_TEXTS
 from tests.helpers import post, run, start, transfer
@@ -156,6 +157,36 @@ def test_more_keys_do_not_mean_more_answers_for_a_stubborn_rule(monkeypatch):
     seen = stub(monkeypatch, lambda model, texts: answer(texts, only=[SIM]))
     asyncio.run(compiler.compile_ruleset(BOTH))
     assert len(seen) == compiler.MAX_ANSWERS
+
+
+@pytest.mark.parametrize("count,sizes", [(6, [6]), (7, [3, 4]), (15, [5, 5, 5]), (17, [5, 6, 6])])
+def test_a_long_ruleset_is_split_into_calls_made_side_by_side(monkeypatch, count, sizes):
+    texts = [f"If the amount is at least {100 + i} Taka, hold it as mule activity and keep checking the rest."
+             for i in range(count)]
+    asked, running = [], []
+
+    async def fake(entry, wanted, timeout=6.0):
+        asked.append(len(wanted))
+        running.append(1)
+        await asyncio.sleep(0.01)
+        assert len(running) == len(sizes)  # all in flight together
+        return json.dumps({"rules": [{
+            "n": n, "when": {"fact": "event.amount", "op": "gte", "value": int(t.split("at least ")[1].split()[0])},
+            "then": {"decision": "HOLD", "reason": "MULE_ACTIVITY"}, "stop": False} for n, t in enumerate(wanted)]})
+
+    monkeypatch.setattr(providers, "call", fake)
+    rules = [{"id": f"R{i}", "priority": i, "enabled": True, "text": t} for i, t in enumerate(texts)]
+    result = asyncio.run(compiler.compile_ruleset({**RULESET, "rules": rules}))
+    assert sorted(asked) == sizes
+    assert [r["when"]["value"] for r in result["rules"]] == [100 + i for i in range(count)]
+
+
+def test_elderly_must_be_the_segment_not_the_age_band():
+    text = "Hold it with no fraud reason and keep checking the rest for elderly customers."
+    segment = {"fact": "event.customer.segment", "op": "eq", "value": "ELDERLY"}
+    age = {"fact": "event.customer.age_band", "op": "eq", "value": "60+"}
+    assert sanity.problem(text, segment) is None
+    assert sanity.problem(text, age) is not None
 
 
 @pytest.mark.parametrize("change", [

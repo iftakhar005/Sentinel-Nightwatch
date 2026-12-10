@@ -9,7 +9,8 @@ looks like a mistake. Reason words and memo words are context only; the text dec
 Return only JSON: {"rules":[{"n":<the input n>,"when":CONDITION,"then":{"decision":D,"reason":R,"freeze":B},"stop":B}]}
 CONDITION is one of
   {"fact":KEYWORD,"op":OP,"value":V}  |  {"all":[CONDITION,...]}  |  {"any":[CONDITION,...]}  |  {"not":CONDITION}
-Return one entry for every input rule.
+Return one entry for every input rule, each with all of n, when, then and stop.
+Write the JSON on one line, with no indentation or spaces between items: speed matters.
 A group is an object whose ONLY key is "all", "any" or "not". "not", "all" and "any" are never fact names.
 Shape of a "not" nested inside "all":
 {"all":[{"fact":"txn.hour","op":"lt","value":5},{"not":{"any":[{"fact":"event.geo","op":"eq","value":"X"},
@@ -23,8 +24,11 @@ eq, neq: V has the JSON type that was said. gt, gte, lt, lte: V is a number (a s
 - Numbers are in digits, exactly as in the rule. Keep them exactly.
 - Open text values (memo words, names, places, merchant and biller categories, reset methods) are in double
   quotes: copy them exactly, with case, spacing and Bangla.
-- Published enum values may be said in plain words: "sent by RTGS" -> "RTGS", "elderly customers" -> "ELDERLY",
-  "aged 60 or more" -> "60+".
+- Published enum values may be said in plain words. Pick the field by the words used:
+  "elderly / student / salaried customers" -> event.customer.segment "ELDERLY" / "STUDENT" / "SALARIED"
+  (a kind of customer, NOT an age); only a said age, "aged 60 or more" -> event.customer.age_band "60+";
+  "sent by RTGS" -> event.rail "RTGS"; "made online" -> event.entry_mode "ONLINE"; "a FRAUD verdict" ->
+  event.verdict "FRAUD".
 - Booleans are true/false; null is null. "the number 1" is 1; "the string \"7000\"" is "7000".
 - Boundaries: "X or more" / "at least X" = gte. "X or less" / "no more than X" = lte. "more than X" = gt.
   "less than X" = lt.
