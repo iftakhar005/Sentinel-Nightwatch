@@ -1,76 +1,34 @@
-"""English ruleset -> compiled rules, with one LLM call per ruleset (Gemini, optional OpenAI fallback)."""
+"""English ruleset -> compiled rules.
+
+One call compiles the whole ruleset. Rules that come back wrong are asked again, alone, from the next model.
+A rule nobody could compile never matches; 422 happens only when not a single rule could be compiled.
+"""
 import asyncio
+import itertools
 import json
 import logging
-import os
-import re
 import time
-from functools import partial
 
-import httpx
-
-from .prompt import SYSTEM, user_message
+from . import providers, sanity
 
 log = logging.getLogger("nightwatch")
 
 BUDGET_S = 6.0  # whole compile, inside the grader's 8 s
-HEDGE_S = 3.0  # start the next attempt if the running one is still silent
-# Tried in order; a busy or out-of-quota model is skipped for a while.
-GEMINI_MODELS = "gemini-3.6-flash,gemini-3.5-flash,gemini-3.8-flash,gemini-flash-lite-latest"
-COOLDOWN_S = {429: 60, 404: 3600, 503: 15}
+HEDGE_S = 3.5  # a call still silent after this gets company
 OPERATORS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
 DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 REASONS = {"ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM", "CARD_TESTING",
            "DORMANT_REACTIVATION", "NONE"}
+COOLDOWN_S = {429: 60, 503: 15, 401: 3600, 402: 3600, 403: 3600, 404: 3600}
+NEVER = {"when": {"any": []}, "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False}, "stop": False}
 
 _cache: dict[str, dict] = {}  # exact rule text -> {when, then, stop}
-_resting: dict[str, float] = {}  # model -> monotonic time until which it goes to the back of the queue
+_resting: dict[str, float] = {}  # model -> monotonic time its cooldown ends
+_turn = itertools.count()  # rotates which model is asked first
 
 
 class CompileError(Exception):
     pass
-
-
-def _client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=BUDGET_S)
-
-
-async def _gemini(model: str, texts: list[str]) -> str:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    config = {"temperature": 0, "responseMimeType": "application/json"}
-    payload = {
-        "systemInstruction": {"parts": [{"text": SYSTEM}]},
-        "contents": [{"role": "user", "parts": [{"text": user_message(texts)}]}],
-        "generationConfig": config,
-    }
-    headers = {"x-goog-api-key": os.environ["GEMINI_API_KEY"]}
-    level = os.environ.get("GEMINI_THINKING", "minimal")
-    async with _client() as client:
-        # Not every model accepts every level: step up, then leave it out.
-        for choice in dict.fromkeys((level, "low", "") if level else ("",)):
-            config.pop("thinkingConfig", None)
-            if choice:
-                config["thinkingConfig"] = {"thinkingLevel": choice}
-            response = await client.post(url, json=payload, headers=headers)
-            if response.status_code != 400:
-                break
-    response.raise_for_status()
-    parts = response.json()["candidates"][0]["content"]["parts"]
-    return "".join(p.get("text", "") for p in parts if not p.get("thought"))
-
-
-async def _openai(texts: list[str]) -> str:
-    payload = {
-        "model": os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user_message(texts)}],
-    }
-    async with _client() as client:
-        response = await client.post("https://api.openai.com/v1/chat/completions", json=payload,
-                                     headers={"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"})
-    response.raise_for_status()
-    return response.json()["choices"][0]["message"]["content"]
 
 
 def _condition(node, depth=0) -> dict:
@@ -95,105 +53,120 @@ def _condition(node, depth=0) -> dict:
     return {"fact": fact, "op": op, "value": value}
 
 
-def parse_output(output: str, count: int) -> list[dict]:
-    """Validate the model's JSON; raise on anything that is not a complete, well-formed answer."""
-    by_n = {}
-    for rule in json.loads(output)["rules"]:
-        then, stop = rule["then"], rule["stop"]
-        freeze = then.get("freeze", False)
-        if then["decision"] not in DECISIONS or then["reason"] not in REASONS:
-            raise ValueError("bad outcome")
-        if type(freeze) is not bool or type(stop) is not bool or (freeze and then["decision"] != "DECLINE"):
-            raise ValueError("bad freeze/stop")
-        by_n[rule["n"]] = {
-            "when": _condition(rule["when"]),
-            "then": {"decision": then["decision"], "reason": then["reason"], "freeze": freeze},
-            "stop": stop,
-        }
-    return [by_n[n] for n in range(count)]
+def check_rule(raw: dict, text: str) -> dict:
+    """Schema plus number/quote sanity. Freeze and stop come from the rule's own words."""
+    then = raw["then"]
+    decision, reason = then["decision"], then["reason"]
+    if decision not in DECISIONS or reason not in REASONS:
+        raise ValueError("bad outcome")
+    stop = sanity.said_stop(text)
+    if stop is None:
+        stop = raw["stop"]
+    if type(stop) is not bool:
+        raise ValueError("bad stop")
+    when = _condition(raw["when"])
+    wrong = sanity.problem(text, when)
+    if wrong:
+        raise ValueError(wrong)
+    freeze = decision == "DECLINE" and sanity.says_freeze(text)
+    return {"when": when, "then": {"decision": decision, "reason": reason, "freeze": freeze}, "stop": stop}
 
 
-def _providers() -> list[tuple[str, object]]:
-    """(name, call) pairs in the order to try them."""
-    providers = []
-    if os.environ.get("GEMINI_API_KEY"):
-        models = [m.strip() for m in os.environ.get("GEMINI_MODEL", GEMINI_MODELS).split(",") if m.strip()]
-        providers = [(model, partial(_gemini, model)) for model in models]
-    now = time.monotonic()
-    providers.sort(key=lambda p: _resting.get(p[0], 0) > now)  # stable: rested models first
-    if os.environ.get("OPENAI_API_KEY"):
-        providers.insert(1, ("openai", _openai))
-    return providers
-
-
-def says_freeze(text: str) -> bool:
-    """The desk always uses the word itself (§1.7). Quoted values are data, so they don't count."""
-    return re.search(r"\b(freez|froz)", re.sub(r'"[^"]*"', "", text).lower()) is not None
-
-
-async def _attempt(name, call, texts):
+def parse_output(output: str, texts: list[str]) -> list[dict | None]:
+    """One compiled rule per text, None where the model's answer cannot be used."""
     try:
-        result = parse_output(await call(texts), len(texts))
-        for rule, text in zip(result, texts):
-            rule["then"]["freeze"] = rule["then"]["decision"] == "DECLINE" and says_freeze(text)
-        log.info("compiled %d rules with %s", len(texts), name)
-        return result
-    except Exception as error:
+        body = output[output.index("{"):output.rindex("}") + 1]  # tolerates code fences
+        by_n = {int(rule["n"]): rule for rule in json.loads(body)["rules"]}
+    except (ValueError, KeyError, TypeError):
+        return [None] * len(texts)
+    results = []
+    for n, text in enumerate(texts):
+        try:
+            results.append(check_rule(by_n[n], text))
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            log.warning("rule rejected (%s): %s", error, text)
+            results.append(None)
+    return results
+
+
+def candidates() -> list[providers.Entry]:
+    """The pool, starting one further along each time, models in cooldown last."""
+    entries = providers.pool()
+    if not entries:
+        return []
+    start = next(_turn) % len(entries)
+    entries = entries[start:] + entries[:start]
+    now = time.monotonic()
+    return sorted(entries, key=lambda e: _resting.get(e.name, 0) > now)  # stable sort
+
+
+async def _attempt(entry, texts) -> list[dict | None]:
+    began = time.monotonic()
+    try:
+        output = await providers.call(entry, texts)
+    except Exception as error:  # 429, 503, timeout, bad shape: the next model gets it
         status = getattr(getattr(error, "response", None), "status_code", None)
         if status in COOLDOWN_S:
-            _resting[name] = time.monotonic() + COOLDOWN_S[status]
-        log.warning("compile attempt on %s failed: %s %s", name, type(error).__name__, status or error)
-        raise
+            _resting[entry.name] = time.monotonic() + COOLDOWN_S[status]
+        log.warning("%s failed: %s %s", entry.name, type(error).__name__, status or "")
+        return [None] * len(texts)
+    results = parse_output(output, texts)
+    log.info("%s compiled %d/%d rules in %.1fs", entry.name,
+             sum(r is not None for r in results), len(texts), time.monotonic() - began)
+    return results
 
 
-async def _translate(texts: list[str]) -> list[dict]:
-    """First valid answer wins. Failures move to the next model until the caller's budget runs out."""
-    providers = _providers()
-    if not providers:
-        raise CompileError("no GEMINI_API_KEY or OPENAI_API_KEY set")
-    tasks: set = set()
-    started = 0
+async def _translate(texts: list[str]) -> dict[str, dict]:
+    """As many of the texts as the pool can compile within the budget."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + BUDGET_S
+    queue = candidates()
+    found: dict[str, dict] = {}
+    running: dict = {}  # task -> the texts it was asked for
 
-    def start_next():
-        nonlocal started
-        for _ in providers:  # skip models that are resting, unless all of them are
-            name, call = providers[started % len(providers)]
-            started += 1
-            if _resting.get(name, 0) <= time.monotonic():
-                break
-        tasks.add(asyncio.create_task(_attempt(name, call, texts)))
+    def ask_next():
+        wanted = [t for t in texts if t not in found]
+        running[asyncio.create_task(_attempt(queue.pop(0), wanted))] = wanted
 
     try:
-        start_next()
-        while True:
-            done, tasks = await asyncio.wait(tasks, timeout=HEDGE_S, return_when=asyncio.FIRST_COMPLETED)
+        while len(found) < len(texts):
+            if not running:
+                if not queue:
+                    break
+                ask_next()  # immediately: no sleeping between providers
+            left = deadline - loop.time()
+            if left <= 0:
+                break
+            may_hedge = bool(queue) and len(running) < 2
+            done, _ = await asyncio.wait(running, timeout=min(left, HEDGE_S) if may_hedge else left,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if not done and may_hedge and deadline - loop.time() > 0:
+                ask_next()
             for task in done:
-                if task.exception() is None:
-                    return task.result()
-            if not done and len(tasks) < 2:
-                start_next()  # hedge a slow call
-            elif done:
-                if started >= len(providers):
-                    await asyncio.sleep(0.5)  # every model has had a turn: breathe before going round again
-                start_next()
+                for text, rule in zip(running.pop(task), task.result()):
+                    if rule is not None:
+                        found.setdefault(text, rule)
     finally:
-        for task in tasks:
+        for task in running:
             task.cancel()
+    return found
 
 
 async def compile_ruleset(ruleset: dict) -> dict:
     enabled = [r for r in ruleset["rules"] if r["enabled"]]  # disabled rules are never compiled
     missing = list(dict.fromkeys(r["text"] for r in enabled if r["text"] not in _cache))
     if missing:
-        try:
-            compiled = await asyncio.wait_for(_translate(missing), BUDGET_S)
-        except TimeoutError:
-            log.warning("compile timed out for ruleset %s", ruleset.get("version"))
-            raise CompileError("timeout")
-        _cache.update(zip(missing, compiled))
-        log.info("compiled ruleset %s: %s", ruleset.get("version"), json.dumps(compiled, ensure_ascii=False))
+        found = await _translate(missing)
+        _cache.update(found)
+        if found:
+            log.info("compiled ruleset %s: %s", ruleset.get("version"), json.dumps(found, ensure_ascii=False))
+    failed = [r["id"] for r in enabled if r["text"] not in _cache]
+    if failed:
+        if len(failed) == len(enabled):
+            raise CompileError("every provider failed")
+        log.error("ruleset %s: rules %s could not be compiled and will never match", ruleset.get("version"), failed)
     return {
         "default": ruleset["default"],
-        "rules": [{"id": r["id"], "priority": r["priority"], "enabled": True, **_cache[r["text"]]}
+        "rules": [{"id": r["id"], "priority": r["priority"], "enabled": True, **_cache.get(r["text"], NEVER)}
                   for r in enabled],
     }

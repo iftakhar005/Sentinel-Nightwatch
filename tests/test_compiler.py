@@ -1,4 +1,4 @@
-"""Compiler behaviour with the LLM stubbed out: no key or network needed."""
+"""Compiler behaviour with the providers stubbed out: no key or network needed."""
 import asyncio
 import json
 
@@ -6,97 +6,131 @@ import httpx
 import pytest
 
 import app.compiler as compiler
+from app import providers
 from app.prompt import EXAMPLE_ANSWER, EXAMPLE_TEXTS
 from tests.helpers import post, run, start, transfer
 
+SIM, LOGINS = EXAMPLE_TEXTS
 RULESET = {"version": "v", "default": {"decision": "HOLD", "reason": "NONE"}, "rules": [
-    {"id": "b", "priority": 2, "enabled": True, "text": EXAMPLE_TEXTS[1]},
+    {"id": "b", "priority": 2, "enabled": True, "text": LOGINS},
     {"id": "off", "priority": 1, "enabled": False, "text": "never sent"},
 ]}
+BOTH = {**RULESET, "rules": [{"id": "a", "priority": 1, "enabled": True, "text": SIM},
+                             {"id": "b", "priority": 2, "enabled": True, "text": LOGINS}]}
+BY_TEXT = dict(zip(EXAMPLE_TEXTS, EXAMPLE_ANSWER["rules"]))
 
 
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     compiler._cache.clear()
     compiler._resting.clear()
-    monkeypatch.setenv("GEMINI_MODEL", "model-a,model-b")
+    monkeypatch.setattr(compiler, "_turn", iter(range(0, 1000, 2)))  # always start at the first model
+    monkeypatch.setattr(providers, "VERDICTS", providers.VERDICTS.with_name("no-such-file"))
+    for provider in providers.PROVIDERS.values():
+        monkeypatch.delenv(provider.key_env, raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_MODELS", "a,b")
 
 
-def answers(monkeypatch, *outputs):
-    calls = []
-
-    async def fake(model, texts):
-        calls.append(texts)
-        return outputs[min(len(calls), len(outputs)) - 1]
-
-    monkeypatch.setattr(compiler, "_gemini", fake)
-    return calls
+def answer(texts, only=None):
+    """A correct reply, optionally leaving some rules out."""
+    return json.dumps({"rules": [dict(BY_TEXT[t], n=n) for n, t in enumerate(texts) if only is None or t in only]})
 
 
-GOOD = json.dumps({"rules": [dict(EXAMPLE_ANSWER["rules"][1], n=0)]})
+def busy(status):
+    request = httpx.Request("POST", "https://example.test")
+    return httpx.HTTPStatusError("x", request=request, response=httpx.Response(status, request=request))
 
 
-def test_retry_then_cache_and_disabled_rules_skipped(monkeypatch):
-    calls = answers(monkeypatch, "not json", GOOD)
-    compiled = asyncio.run(compiler.compile_ruleset(RULESET))
-    assert [r["id"] for r in compiled["rules"]] == ["b"]
-    assert calls == [[EXAMPLE_TEXTS[1]]] * 2
-    asyncio.run(compiler.compile_ruleset(RULESET))
-    assert len(calls) == 2
-
-
-def test_freeze_comes_from_the_words_not_the_model(monkeypatch):
-    silent = "Decline it as mule activity and keep checking the rest, if the memo is \"freeze\"."
-    spoken = "Decline it as mule activity, freeze the account, and keep checking the rest."
-    rule = {"when": {"all": []}, "stop": False,
-            "then": {"decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": True}}
-    answers(monkeypatch, json.dumps({"rules": [dict(rule, n=0), dict(rule, n=1, then=dict(rule["then"], freeze=False))]}))
-    rules = [{"id": i, "priority": 1, "enabled": True, "text": t} for i, t in (("a", silent), ("b", spoken))]
-    compiled = asyncio.run(compiler.compile_ruleset({**RULESET, "rules": rules}))
-    assert [r["then"]["freeze"] for r in compiled["rules"]] == [False, True]
-
-
-def test_group_written_as_a_leaf_is_repaired():
-    slip = {"fact": "not", "value": {"fact": "event.amount", "op": "gt", "value": 1}}
-    rule = dict(EXAMPLE_ANSWER["rules"][1], n=0, when=slip)
-    assert compiler.parse_output(json.dumps({"rules": [rule]}), 1)[0]["when"] == {
-        "not": {"fact": "event.amount", "op": "gt", "value": 1}}
-
-
-@pytest.mark.parametrize("change", [
-    {"then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": True}},
-    {"then": {"decision": "BLOCK", "reason": "NONE"}},
-    {"when": {"fact": "event.amount", "op": "over", "value": 1}},
-    {"stop": "yes"},
-])
-def test_invalid_output_is_rejected(change):
-    bad = dict(EXAMPLE_ANSWER["rules"][1], n=0, **change)
-    with pytest.raises(ValueError):
-        compiler.parse_output(json.dumps({"rules": [bad]}), 1)
-
-
-def test_busy_model_falls_through_and_then_waits_its_turn(monkeypatch):
+def stub(monkeypatch, behaviour):
+    """behaviour(model, texts) -> reply string, or an exception to raise."""
     seen = []
 
-    async def fake(model, texts):
-        seen.append(model)
-        if model == "model-a":
-            request = httpx.Request("POST", "https://example.test")
-            raise httpx.HTTPStatusError("busy", request=request, response=httpx.Response(503, request=request))
-        return GOOD
+    async def fake(entry, texts, timeout=6.0):
+        seen.append((entry.model, list(texts)))
+        reply = behaviour(entry.model, texts)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
 
-    monkeypatch.setattr(compiler, "_gemini", fake)
+    monkeypatch.setattr(providers, "call", fake)
+    return seen
+
+
+def test_one_call_for_the_whole_ruleset_then_cached(monkeypatch):
+    seen = stub(monkeypatch, lambda model, texts: answer(texts))
+    asyncio.run(compiler.compile_ruleset(BOTH))
+    asyncio.run(compiler.compile_ruleset(BOTH))
+    assert seen == [("a", [SIM, LOGINS])]
+
+
+def test_only_the_failed_rules_go_to_the_next_model(monkeypatch):
+    seen = stub(monkeypatch, lambda model, texts: answer(texts, only=[SIM] if model == "a" else None))
+    compiled = asyncio.run(compiler.compile_ruleset(BOTH))
+    assert seen == [("a", [SIM, LOGINS]), ("b", [LOGINS])]
+    assert [r["then"]["decision"] for r in compiled["rules"]] == ["DECLINE", "HOLD"]
+
+
+def test_a_rule_nobody_can_compile_never_matches_and_is_not_cached(monkeypatch):
+    stub(monkeypatch, lambda model, texts: answer(texts, only=[SIM]))
+    compiled = asyncio.run(compiler.compile_ruleset(BOTH))
+    assert compiled["rules"][1]["when"] == {"any": []}
+    assert LOGINS not in compiler._cache
+
+
+def test_429_moves_on_at_once_and_the_model_cools_down(monkeypatch):
+    seen = stub(monkeypatch, lambda model, texts: busy(429) if model == "a" else answer(texts))
     asyncio.run(compiler.compile_ruleset(RULESET))
     compiler._cache.clear()
     asyncio.run(compiler.compile_ruleset(RULESET))
-    assert seen == ["model-a", "model-b", "model-b"]
+    assert [m for m, _ in seen] == ["a", "b", "b"]
 
 
-def test_failed_session_start_is_422_and_default_applies(monkeypatch):
-    monkeypatch.setattr(compiler, "BUDGET_S", 0.3)
-    answers(monkeypatch, "nope")
+def test_providers_take_turns(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setenv("GROQ_MODELS", "g")
+    monkeypatch.setattr(compiler, "_turn", iter(range(10)))
+    assert [e.name for e in providers.pool()] == ["gemini:a", "groq:g", "gemini:b"]
+    assert [compiler.candidates()[0].name for _ in range(3)] == ["gemini:a", "groq:g", "gemini:b"]
+
+
+def test_failed_models_leave_the_pool(monkeypatch, tmp_path):
+    verdicts = tmp_path / "v.json"
+    verdicts.write_text('{"gemini:a": "fail", "gemini:b": "pass"}')
+    monkeypatch.setattr(providers, "VERDICTS", verdicts)
+    assert [e.model for e in providers.pool()] == ["b"]
+
+
+@pytest.mark.parametrize("change", [
+    {"then": {"decision": "BLOCK", "reason": "NONE"}},
+    {"when": {"fact": "event.amount", "op": "over", "value": 1}},
+    {"when": {"fact": "f.failed_logins_30m", "op": "gte", "value": 2}},  # the text says 45
+    {"when": {"fact": "f.failed_logins_45m", "op": "gte", "value": 3}},  # the text says 2
+    {"when": {"fact": "event.memo", "op": "eq", "value": "invented"}},
+])
+def test_invalid_rule_is_rejected(change):
+    bad = dict(EXAMPLE_ANSWER["rules"][1], n=0, **change)
+    assert compiler.parse_output(json.dumps({"rules": [bad]}), [LOGINS]) == [None]
+
+
+def test_freeze_and_stop_come_from_the_words_not_the_model():
+    text = 'Decline it as mule activity and keep checking the rest, if the memo is "freeze".'
+    rule = {"n": 0, "when": {"fact": "event.memo", "op": "eq", "value": "freeze"}, "stop": True,
+            "then": {"decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": True}}
+    [compiled] = compiler.parse_output(json.dumps({"rules": [rule]}), [text])
+    assert (compiled["then"]["freeze"], compiled["stop"]) == (False, False)
+
+
+def test_group_written_as_a_leaf_is_repaired_and_fences_tolerated():
+    text = "If it is not the case that the amount is more than 1, hold it as mule activity and keep checking the rest."
+    rule = {"n": 0, "when": {"fact": "not", "value": {"fact": "event.amount", "op": "gt", "value": 1}},
+            "then": {"decision": "HOLD", "reason": "MULE_ACTIVITY"}, "stop": False}
+    [compiled] = compiler.parse_output("```json\n" + json.dumps({"rules": [rule]}) + "\n```", [text])
+    assert compiled["when"] == {"not": {"fact": "event.amount", "op": "gt", "value": 1}}
+
+
+def test_every_provider_failing_is_422_and_default_applies(monkeypatch):
+    stub(monkeypatch, lambda model, texts: busy(503))
 
     async def go(client):
         begin = start(rules=RULESET)

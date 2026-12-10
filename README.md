@@ -19,25 +19,38 @@ Python 3.12.
 pip install -r requirements-dev.txt
 ```
 
-Create `.env` (it is gitignored):
+Create `.env` (it is gitignored) with at least one provider key. More providers mean more free quota.
 
 ```
-GEMINI_API_KEY=your-key
+GEMINI_API_KEY=...
+GROQ_API_KEY=...
+OPENROUTER_API_KEY=...
+CEREBRAS_API_KEY=...
 ```
 
-| Variable          | Needed | Default            | Meaning                               |
-|-------------------|--------|--------------------|---------------------------------------|
-| `GEMINI_API_KEY`  | yes    |                    | Compiles the English rules            |
-| `GEMINI_MODEL`    | no     | see below          | Comma-separated models, tried in order |
-| `GEMINI_THINKING` | no     | `minimal`          | Thinking level; empty to omit         |
-| `OPENAI_API_KEY`  | no     |                    | Tried second, after the first model   |
-| `OPENAI_MODEL`    | no     | `gpt-4.1-mini`     | Fallback model                        |
+| Provider   | Key variable         | Free tier                                   | Models override     |
+|------------|----------------------|---------------------------------------------|---------------------|
+| Gemini     | `GEMINI_API_KEY`     | yes, small per-model quotas                 | `GEMINI_MODELS`     |
+| Groq       | `GROQ_API_KEY`       | yes                                         | `GROQ_MODELS`       |
+| OpenRouter | `OPENROUTER_API_KEY` | yes, `:free` models, small daily cap        | `OPENROUTER_MODELS` |
+| Cerebras   | `CEREBRAS_API_KEY`   | trial only                                  | `CEREBRAS_MODELS`   |
 
-Default model order: `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.8-flash`, `gemini-flash-lite-latest`.
-A model that is busy or out of quota is skipped for a while, all inside one 6 second budget.
+GitHub Models was retired on 2026-07-30 and is not supported.
 
-**Use a key with billing enabled.** A free-tier Gemini key runs out of quota within minutes of testing, and a
-ruleset that cannot be compiled is answered with 422.
+How a ruleset is compiled:
+
+- One call for the whole ruleset, within a 6 second budget. The model asked first rotates between calls.
+- A 429, 503 or error moves to the next model at once. A model that answered 429 rests for 60 seconds.
+- Each rule is checked against the schema and against the numbers and quoted words in its own text. Only the
+  rules that fail are asked again, from the next model.
+- A rule nobody can compile never matches. The service answers 422 only when no rule at all could be compiled.
+- Results are cached by exact rule text.
+
+After adding a key, test its models and drop the ones that get a keyword wrong:
+
+```bash
+python tools/check_compiler.py
+```
 
 ## Run
 
@@ -59,13 +72,13 @@ All state is in memory, so run **exactly one process and one instance**.
 ```bash
 python -m pytest -q                                  # no API key needed
 python tools/replay_night0.py                        # live replay against localhost:8000
-python tools/check_compiler.py                       # unseen rules against the real model
+python tools/check_compiler.py                       # confusable-keyword rules on every model
 BASE_URL=https://your-app.onrender.com python tools/replay_night0.py
 ```
 
 ## Deploy (Render)
 
-New → Blueprint → pick this repository; `render.yaml` describes the service. Set `GEMINI_API_KEY` in the
+New → Blueprint → pick this repository; `render.yaml` describes the service. Set the same provider keys in the
 dashboard. A free instance sleeps when idle and loses its memory, so keep `/health` pinged or use a paid
 instance during evaluation.
 
@@ -73,7 +86,7 @@ instance during evaluation.
 
 1. `app/validation.py` checks every request with strict Pydantic models and the spec's error codes.
 2. `app/sessions.py` orders events by `seq` per night, waits out gaps and replays duplicates.
-3. `app/compiler.py` turns each ruleset into JSON conditions with one LLM call, cached by rule text.
+3. `app/compiler.py` turns each ruleset into JSON conditions, using the model pool in `app/providers.py`.
 4. `app/rules.py` and `app/features.py` evaluate those conditions with deterministic code.
 5. `app/bank.py` runs the money pipeline: freezes, holds, analyst verdicts and capacity.
 
@@ -85,12 +98,13 @@ One behaviour the documents do not state: when several rules match, the most sev
 
 ## Tech stack
 
-Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Actions, Render, Google Gemini API.
+Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Actions, Render, Gemini / Groq / OpenRouter / Cerebras APIs.
 
 ## AI tools used
 
 - **Claude** and **Claude Code** (Anthropic) for design, implementation and tests.
-- **Google Gemini API** at runtime, to compile English rules.
+- **Free-tier LLM APIs** at runtime (Gemini, and Groq, OpenRouter or Cerebras when keys are set), to compile
+  English rules.
 
 ## Credits
 
