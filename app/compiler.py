@@ -21,7 +21,7 @@ DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 REASONS = {"ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM", "CARD_TESTING",
            "DORMANT_REACTIVATION", "NONE"}
 # What an error says is unusable, and for how long.
-COOLDOWN_S = {429: 60, 402: 60, 400: 3600, 503: 15, 404: 3600, 401: 3600, 403: 3600}
+COOLDOWN_S = {429: 60, 400: 3600, 503: 15, 404: 3600, 401: 3600, 402: 3600, 403: 3600}
 SCOPE = {429: "slot", 400: "slot", 503: "name", 404: "name", 401: "key_id", 402: "key_id", 403: "key_id"}
 NEVER = {"when": {"any": []}, "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False}, "stop": False}
 
@@ -93,12 +93,12 @@ def parse_output(output: str, texts: list[str]) -> list[dict | None]:
 
 
 def candidates() -> list[providers.Entry]:
-    """Preferred models, then the rest starting one further along each time; anything in cooldown last."""
-    first, rest = providers.tiers()
-    if rest:
-        start = next(_turn) % len(rest)
-        rest = rest[start:] + rest[:start]
-    entries = first + rest
+    """The pool, starting one further along each time, anything in cooldown last."""
+    entries = providers.pool()
+    if not entries:
+        return []
+    start = next(_turn) % len(entries)
+    entries = entries[start:] + entries[:start]
     now = time.monotonic()
     return sorted(entries, key=lambda e: any(  # stable sort
         _resting.get(what, 0) > now for what in (e.slot, e.name, e.key_id)))

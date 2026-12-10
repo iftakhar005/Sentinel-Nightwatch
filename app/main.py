@@ -19,7 +19,7 @@ async def api_error(_: Request, exc: ApiError):
     return JSONResponse({"error": exc.code}, status_code=exc.status)
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])  # uptime monitors send HEAD
 async def health():
     return {"status": "ok"}
 

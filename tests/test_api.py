@@ -109,3 +109,11 @@ def test_holds_capacity_verdicts_and_internal_credit():
         _, d = await post(client, transfer(s, 8, 800))
         assert d["balance_after"] == 0  # 700 + 100 released once
     run(go)
+
+
+def test_health_accepts_head():
+    async def go(client):
+        assert (await client.head("/health")).status_code == 200
+        assert (await client.post("/health")).status_code == 405
+
+    run(go)

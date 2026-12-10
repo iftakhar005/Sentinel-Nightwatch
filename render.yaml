@@ -7,10 +7,6 @@ services:
     numInstances: 1
     healthCheckPath: /health
     envVars:
-      - key: PUQ_API_KEY
-        sync: false
-      - key: PUQ_MODELS
-        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_API_KEYS
