@@ -49,7 +49,7 @@ How a ruleset is compiled:
 After adding a key, test its models and drop the ones that get a keyword wrong:
 
 ```bash
-python tools/check_compiler.py
+python tools/check_compiler.py --live
 ```
 
 ## Run
@@ -69,10 +69,18 @@ All state is in memory, so run **exactly one process and one instance**.
 
 ## Test
 
+None of these spend model quota. Tests have their keys removed and the provider call blocked.
+
 ```bash
-python -m pytest -q                                  # no API key needed
-python tools/replay_night0.py                        # live replay against localhost:8000
-python tools/check_compiler.py                       # confusable-keyword rules on every model
+python -m pytest -q                                  # unit tests and Night 0, mocked models
+python tools/serve_offline.py                        # a local server with mocked models, port 8000
+python tools/replay_night0.py                        # replay Night 0 against it
+```
+
+These do spend free-tier quota, so run them only when needed:
+
+```bash
+python tools/check_compiler.py --live                # confusable-keyword rules on untested models
 BASE_URL=https://your-app.onrender.com python tools/replay_night0.py
 ```
 

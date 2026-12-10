@@ -1,14 +1,16 @@
-"""The whole practice night, in-process, with the compiler replaced by the hand-compiled rules."""
+"""The whole practice night through the real compiler, with only the model's reply mocked."""
 import json
 
-import app.sessions
+from app import compiler, providers
 from tests.helpers import run
-from tests.p03_rules import fake_compile
+from tests.mock_models import mock_call
 from tools.replay_night0 import DEFAULT_FILE, replay
 
 
 def test_night0(monkeypatch):
-    monkeypatch.setattr(app.sessions, "compile_ruleset", fake_compile)
+    compiler._cache.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "mock")
+    monkeypatch.setattr(providers, "call", mock_call)
     night = json.loads(DEFAULT_FILE.read_text(encoding="utf-8"))
 
     async def go(client):
@@ -16,3 +18,7 @@ def test_night0(monkeypatch):
         assert (total, failed) == (7, 0)
 
     run(go)
+
+
+def test_tests_cannot_reach_a_real_model():
+    assert providers.pool() == []

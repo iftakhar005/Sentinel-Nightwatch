@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Run the confusable-keyword rules on every model in the pool, and drop the ones that fail.
 
-    python tools/check_compiler.py              # all models with a key, one call each
-    python tools/check_compiler.py groq         # only models whose name contains "groq"
-    python tools/check_compiler.py --more       # also the extra rules (second call per model)
+This spends free-tier quota, so nothing is sent without --live.
+
+    python tools/check_compiler.py                   # say what would be tested, send nothing
+    python tools/check_compiler.py --live            # models with no verdict yet, one call each
+    python tools/check_compiler.py groq --live       # only models whose name contains "groq"
+    python tools/check_compiler.py --retest --live   # also models already judged
+    python tools/check_compiler.py --more --live     # include the extra rules
 
 Reads keys from .env. Results are saved to app/model_verdicts.json; commit that file.
 A model is "fail" if it gets any rule wrong. Time is reported only: a slow call is hedged by the next model.
@@ -57,6 +61,15 @@ async def main():
     if not entries:
         sys.exit("no models: set a provider key in .env")
     verdicts = providers.verdicts()
+    if "--retest" not in arguments:
+        entries = [e for e in entries if e.name not in verdicts]
+    if not entries:
+        print("every model already has a verdict; add --retest to test again")
+        return
+    if "--live" not in arguments:
+        print(f"would spend {len(entries)} call(s) of the daily quota on: {', '.join(e.name for e in entries)}")
+        print("nothing sent; add --live to run")
+        return
     for entry in entries:
         verdict, detail = await check(entry, cases)
         if verdict != "unreachable":
