@@ -1,0 +1,71 @@
+"""Compiler behaviour with the LLM stubbed out: no key or network needed."""
+import asyncio
+import json
+
+import pytest
+
+import app.compiler as compiler
+from app.prompt import EXAMPLE_ANSWER, EXAMPLE_TEXTS
+from tests.helpers import post, run, start, transfer
+
+RULESET = {"version": "v", "default": {"decision": "HOLD", "reason": "NONE"}, "rules": [
+    {"id": "b", "priority": 2, "enabled": True, "text": EXAMPLE_TEXTS[1]},
+    {"id": "off", "priority": 1, "enabled": False, "text": "never sent"},
+]}
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    compiler._cache.clear()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+
+def answers(monkeypatch, *outputs):
+    calls = []
+
+    async def fake(texts):
+        calls.append(texts)
+        return outputs[min(len(calls), len(outputs)) - 1]
+
+    monkeypatch.setattr(compiler, "_gemini", fake)
+    return calls
+
+
+GOOD = json.dumps({"rules": [dict(EXAMPLE_ANSWER["rules"][1], n=0)]})
+
+
+def test_retry_then_cache_and_disabled_rules_skipped(monkeypatch):
+    calls = answers(monkeypatch, "not json", GOOD)
+    compiled = asyncio.run(compiler.compile_ruleset(RULESET))
+    assert [r["id"] for r in compiled["rules"]] == ["b"]
+    assert calls == [[EXAMPLE_TEXTS[1]]] * 2
+    asyncio.run(compiler.compile_ruleset(RULESET))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": True}},
+    {"then": {"decision": "BLOCK", "reason": "NONE"}},
+    {"when": {"fact": "event.amount", "op": "over", "value": 1}},
+    {"stop": "yes"},
+])
+def test_invalid_output_is_rejected(change):
+    bad = dict(EXAMPLE_ANSWER["rules"][1], n=0, **change)
+    with pytest.raises(ValueError):
+        compiler.parse_output(json.dumps({"rules": [bad]}), 1)
+
+
+def test_failed_session_start_is_422_and_default_applies(monkeypatch):
+    answers(monkeypatch, "nope")
+
+    async def go(client):
+        begin = start(rules=RULESET)
+        s = begin["session_id"]
+        failed = (422, {"error": "COMPILATION_FAILED"})
+        assert await post(client, begin) == failed
+        assert await post(client, begin) == failed
+        _, body = await post(client, transfer(s, 2, 10))
+        assert (body["decision"], body["matched_rules"], body["facts"]) == ("HOLD", [], {})
+
+    run(go)

@@ -1,9 +1,14 @@
 """Night Watch HTTP service: GET /health and POST /decide."""
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .sessions import Registry
 from .validation import ApiError, parse_event
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 registry = Registry()
