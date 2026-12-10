@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: sentinel-nightwatch
+    runtime: docker
+    plan: free
+    region: singapore
+    numInstances: 1
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
