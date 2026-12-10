@@ -108,7 +108,8 @@ instance during evaluation.
 The LLM only translates English into rules. It never decides a transaction.
 
 One behaviour the documents do not state: when several rules match, the most severe decision wins
-(DECLINE > HOLD > APPROVE) and `reason_codes` lists each matched rule's reason in order. See `combine()` in
+(DECLINE > HOLD > APPROVE) and `reason_codes` lists the matched rules' reasons
+in order, without repeats, dropping `NONE` when any other reason is present. See `combine()` in
 `app/rules.py`.
 
 ## Tech stack
