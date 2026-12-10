@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from functools import partial
 
@@ -125,9 +126,16 @@ def _providers() -> list[tuple[str, object]]:
     return providers
 
 
+def says_freeze(text: str) -> bool:
+    """The desk always uses the word itself (§1.7). Quoted values are data, so they don't count."""
+    return re.search(r"\b(freez|froz)", re.sub(r'"[^"]*"', "", text).lower()) is not None
+
+
 async def _attempt(name, call, texts):
     try:
         result = parse_output(await call(texts), len(texts))
+        for rule, text in zip(result, texts):
+            rule["then"]["freeze"] = rule["then"]["decision"] == "DECLINE" and says_freeze(text)
         log.info("compiled %d rules with %s", len(texts), name)
         return result
     except Exception as error:
@@ -148,8 +156,12 @@ async def _translate(texts: list[str]) -> list[dict]:
 
     def start_next():
         nonlocal started
-        tasks.add(asyncio.create_task(_attempt(*providers[started % len(providers)], texts)))
-        started += 1
+        for _ in providers:  # skip models that are resting, unless all of them are
+            name, call = providers[started % len(providers)]
+            started += 1
+            if _resting.get(name, 0) <= time.monotonic():
+                break
+        tasks.add(asyncio.create_task(_attempt(name, call, texts)))
 
     try:
         start_next()
@@ -161,7 +173,7 @@ async def _translate(texts: list[str]) -> list[dict]:
             if not done and len(tasks) < 2:
                 start_next()  # hedge a slow call
             elif done:
-                if started % len(providers) == 0:
+                if started >= len(providers):
                     await asyncio.sleep(0.5)  # every model has had a turn: breathe before going round again
                 start_next()
     finally:

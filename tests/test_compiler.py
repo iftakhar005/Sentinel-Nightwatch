@@ -47,6 +47,17 @@ def test_retry_then_cache_and_disabled_rules_skipped(monkeypatch):
     assert len(calls) == 2
 
 
+def test_freeze_comes_from_the_words_not_the_model(monkeypatch):
+    silent = "Decline it as mule activity and keep checking the rest, if the memo is \"freeze\"."
+    spoken = "Decline it as mule activity, freeze the account, and keep checking the rest."
+    rule = {"when": {"all": []}, "stop": False,
+            "then": {"decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": True}}
+    answers(monkeypatch, json.dumps({"rules": [dict(rule, n=0), dict(rule, n=1, then=dict(rule["then"], freeze=False))]}))
+    rules = [{"id": i, "priority": 1, "enabled": True, "text": t} for i, t in (("a", silent), ("b", spoken))]
+    compiled = asyncio.run(compiler.compile_ruleset({**RULESET, "rules": rules}))
+    assert [r["then"]["freeze"] for r in compiled["rules"]] == [False, True]
+
+
 def test_group_written_as_a_leaf_is_repaired():
     slip = {"fact": "not", "value": {"fact": "event.amount", "op": "gt", "value": 1}}
     rule = dict(EXAMPLE_ANSWER["rules"][1], n=0, when=slip)
