@@ -81,6 +81,7 @@ None of these spend model quota. Tests have their keys removed and the provider 
 python -m pytest -q                                  # unit tests and Night 0, mocked models
 python tools/serve_offline.py                        # a local server with mocked models, port 8000
 python tools/replay_night0.py                        # replay Night 0 against it
+python tools/stress_live.py                          # three nights at once; BASE_URL works too
 ```
 
 These do spend free-tier quota, so run them only when needed:
