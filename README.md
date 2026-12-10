@@ -1,17 +1,15 @@
 # Sentinel-Nightwatch
 
-A real-time fraud rule engine for the Byte City Bank "Night Watch" challenge (RUET CSE Fest 2K27 AI Hackathon).
-It takes one banking event per request, applies rules that the risk desk writes in plain English, and keeps
-every balance correct while events arrive late, twice, out of order or not at all.
+A **Night Watch** rule engine for the Byte City Bank challenge (RUET CSE Fest 2K27 AI Hackathon). It takes one
+banking event per request, applies fraud rules that the risk desk writes in plain English, and keeps every balance
+correct while events arrive late, twice, out of order or not at all.
 
-## Endpoints
+| Method | Path      | Purpose                          |
+|--------|-----------|----------------------------------|
+| GET    | `/health` | `{"status":"ok"}` (HEAD works too) |
+| POST   | `/decide` | One event in, one decision out   |
 
-| Method | Path      | Purpose                                      |
-|--------|-----------|----------------------------------------------|
-| GET    | `/health` | `{"status":"ok"}`                            |
-| POST   | `/decide` | One event in, one decision out (spec §7-§8)  |
-
-## Setup
+## Setup and run
 
 Python 3.12.
 
@@ -19,44 +17,15 @@ Python 3.12.
 pip install -r requirements-dev.txt
 ```
 
-Create `.env` (it is gitignored) with at least one provider key. More providers mean more free quota.
+Create a `.env` file (it is gitignored) with these variables. Each takes one key, or several separated by commas;
+at least one key is needed to compile rules.
 
 ```
-GEMINI_API_KEY=...
-GROQ_API_KEY=...
-CEREBRAS_API_KEY=...
+GEMINI_API_KEY=
+GROQ_API_KEY=
 ```
 
-| Provider   | Key variable         | Free tier                                   | Models override     |
-|------------|----------------------|---------------------------------------------|---------------------|
-| Gemini     | `GEMINI_API_KEY`     | yes, small per-model quotas                 | `GEMINI_MODELS`     |
-| Groq       | `GROQ_API_KEY`       | yes                                         | `GROQ_MODELS`       |
-| Cerebras   | `CEREBRAS_API_KEY`   | trial only                                  | `CEREBRAS_MODELS`   |
-
-GitHub Models was retired on 2026-07-30 and is not supported.
-
-Each provider also accepts several keys, comma separated: `GEMINI_API_KEYS=k1,k2` (and `GROQ_API_KEYS`,
-`CEREBRAS_API_KEYS`). Every model on every key is tracked as its own quota. Gemini counts
-quota per Google Cloud project, not per key, so two keys from one project add nothing. Check each provider's terms
-before using keys from more than one account.
-
-How a ruleset is compiled:
-
-- One call per ruleset of up to 6 rules, split into parallel calls above that, within a 6 second budget. The model asked first rotates between calls. Models too slow or not yet tested (`backup`) are asked only after the others.
-- A 429, 503 or error moves to the next one at once. After a 429 that model rests on that key for 60 seconds;
-  a rejected key rests for an hour.
-- Each rule is checked against the schema and against the numbers and quoted words in its own text. Only the
-  rules that fail are asked again, from the next model.
-- A rule nobody can compile never matches. The service answers 422 only when no rule at all could be compiled.
-- Results are cached by exact rule text.
-
-After adding a key, test its models and drop the ones that get a keyword wrong:
-
-```bash
-python tools/check_compiler.py --live
-```
-
-## Run
+Run locally:
 
 ```bash
 uvicorn app.main:app --env-file .env --port 8000 --workers 1
@@ -69,57 +38,72 @@ docker build -t nightwatch .
 docker run --rm -p 8000:8000 --env-file .env nightwatch
 ```
 
-All state is in memory, so run **exactly one process and one instance**.
+All state is in memory, so run exactly one process and one instance.
 
-## Test
+## Tests
 
-None of these spend model quota. Tests have their keys removed and the provider call blocked.
-
-```bash
-python -m pytest -q                                  # unit tests and Night 0, mocked models
-python tools/serve_offline.py                        # a local server with mocked models, port 8000
-python tools/replay_night0.py                        # replay Night 0 against it
-python tools/stress_live.py                          # three nights at once; BASE_URL works too
-```
-
-These do spend free-tier quota, so run them only when needed:
+These use mocked models and spend no model quota:
 
 ```bash
-python tools/check_compiler.py --live                # confusable-keyword rules on untested models
-BASE_URL=https://your-app.onrender.com python tools/replay_night0.py
+python -m pytest -q                  # unit tests, feature audit and the Night 0 practice night
+python tools/serve_offline.py        # a local server with mocked models on port 8000, then:
+python tools/replay_night0.py        # replay Night 0 against it
+python tools/stress_live.py          # three nights at once; set BASE_URL to aim elsewhere
 ```
 
-## Deploy (Render)
+`python tools/check_compiler.py --live` calls the real models, to check they keep similar keywords apart.
 
-New → Blueprint → pick this repository; `render.yaml` describes the service. Set the same provider keys in the
-dashboard. A free instance sleeps when idle and loses its memory, so keep `/health` pinged or use a paid
-instance during evaluation.
+## Architecture
 
-## How it works
+```
+POST /decide
+  1. gatekeeper      validation.py, sessions.py     validate, order by seq, replay duplicates, wait out gaps
+  2. LLM compiler    compiler.py, providers.py,     English ruleset -> JSON conditions, only when a ruleset arrives
+                     prompt.py, sanity.py
+  3. feature engine  features.py                    facts and features from the night's history
+  4. rule engine     rules.py                       evaluate conditions, combine the matched rules
+  5. ledger          bank.py                        balances, holds, freezes, analyst verdicts, hold capacity
+```
 
-1. `app/validation.py` checks every request with strict Pydantic models and the spec's error codes.
-2. `app/sessions.py` orders events by `seq` per night, waits out gaps and replays duplicates.
-3. `app/compiler.py` turns each ruleset into JSON conditions, using the model pool in `app/providers.py`.
-4. `app/rules.py` and `app/features.py` evaluate those conditions with deterministic code.
-5. `app/bank.py` runs the money pipeline: freezes, holds, analyst verdicts and capacity.
+The LLM only translates English into rules. It never decides a transaction; everything after step 2 is
+deterministic code. The ledger declines frozen or underfunded money-out events before any rule is evaluated.
 
-The LLM only translates English into rules. It never decides a transaction.
+The compiler sends up to 6 rules in one call (longer rulesets are split into parallel calls) within a 6 second
+budget, moves to the next key or model on an error, checks each rule against the numbers and quoted words of its
+text, and caches results by exact rule text. A rule nobody can compile never matches; the answer is 422 only when
+no rule at all could be compiled.
 
-One behaviour the documents do not state: when several rules match, the most severe decision wins
-(DECLINE > HOLD > APPROVE) and `reason_codes` lists the matched rules' reasons
-in order, without repeats, dropping `NONE` when any other reason is present. See `combine()` in
-`app/rules.py`.
+## Assumptions where the specification is silent
+
+- **Several rules match:** the most severe decision wins (DECLINE > HOLD > APPROVE). `reason_codes` lists the
+  matched rules' reasons in evaluation order without repeats, and drops `NONE` when another reason is present.
+- **Gap timer:** the 1500 ms starts when a later event arrives and has to wait (the longest-waiting one), not
+  from any timestamp in the events.
+- **Duplicates:** `received_at` is ignored when comparing payloads, so a copy that differs only there is the same
+  event.
+- **`f.dev_big_60m`:** it is defined over transfers and MFS cash-outs by device, but cash-outs carry no
+  `device_id`, so only transfers can count.
+- **`LEGIT` then `FRAUD` on the same transfer:** the second verdict moves no money, but the payee is still marked
+  as a confirmed fraudster.
 
 ## Tech stack
 
-Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Actions, Render, Gemini / Groq / Cerebras APIs.
+Python 3.12, FastAPI, Pydantic v2, Uvicorn, httpx, pytest, Docker, GitHub Actions.
 
 ## AI tools used
 
-- **Claude** and **Claude Code** (Anthropic) for design, implementation and tests.
-- **Free-tier LLM APIs** at runtime (Gemini, and Groq or Cerebras when keys are set), to compile
-  English rules.
+- **Claude** for planning.
+- **Claude Code** for coding.
+- **Gemini** and **Groq** models at runtime, to compile the English rules.
+
+## Deployment
+
+Deployed on Render (Docker, free tier) via render.yaml
 
 ## Credits
 
-Problem statement, rule language and the Night 0 practice file: Department of CSE, RUET (CSE Fest 2K27).
+- Problem statement, rule language and the Night 0 practice file: Department of CSE, RUET (CSE Fest 2K27).
+- Open-source libraries: [FastAPI](https://fastapi.tiangolo.com), [Pydantic](https://docs.pydantic.dev),
+  [Uvicorn](https://www.uvicorn.org), [HTTPX](https://www.python-httpx.org), [pytest](https://pytest.org) and
+  [python-dotenv](https://github.com/theskumar/python-dotenv).
+- Hosting and CI: [Render](https://render.com) and GitHub Actions.
